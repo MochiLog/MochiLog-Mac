@@ -2,7 +2,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-identity="Developer ID Application: ryuya watanabe (FZ35ZF3CZV)"
+identity="$(
+  /usr/bin/ruby scripts/select-signing-identity.rb "Developer ID Application: ryuya watanabe (FZ35ZF3CZV)"
+)"
 bash scripts/build-collector.sh
 Build/Collector/mochilog-collector --help > Build/collector-smoke.txt
 xcodegen generate --spec project.yml

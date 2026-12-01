@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-identity="Developer ID Application: ryuya watanabe (FZ35ZF3CZV)"
+identity="$(
+  /usr/bin/ruby scripts/select-signing-identity.rb "Developer ID Application: ryuya watanabe (FZ35ZF3CZV)"
+)"
 app="Build/DerivedData/Build/Products/Release/MochiLog Mac.app"
 codesign --verify --deep --strict "$app"
 rm -rf Build/Stage
