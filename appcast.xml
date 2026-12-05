@@ -1,10 +1,32 @@
-<?xml version="1.0" standalone="yes"?>
-<!-- sparkle-sign-warning:
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
--->
-<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>MochiLog Mac</title>
+        <item>
+            <title>1.0.4</title>
+            <pubDate>Sat, 05 Dec 2026 16:25:47 +0900</pubDate>
+            <sparkle:version>42</sparkle:version>
+            <sparkle:shortVersionString>1.0.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.4
+
+## 日本語
+
+・iPhone・iPadとの接続や解析ログの収集に使うライブラリを更新しました。
+・診断情報のZIP書き出しと、アプリのアップデート処理を改善しました。
+
+既存のペアリングと保存済みログを引き継ぎます。対応環境はmacOS 27以降です。
+
+## English
+
+• Updated the libraries used to connect to iPhone and iPad and collect analytics logs.
+• Improved diagnostic ZIP exports and the app update process.
+
+Existing pairings and stored logs are preserved. Requires macOS 27 or later.
+]]></description>
+            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.4/MochiLog-Mac.dmg" length="119895221" type="application/octet-stream" sparkle:edSignature="4A4XIVybT5VHR3lRhrINRy8pNLX/x3eRxkDPCUsPYhWimRv2hWPc6iSNO9k2iUdyAEgMC8/DAIdVPC8A3pCmAw=="></enclosure>
+        </item>
         <item>
             <title>1.0.3</title>
             <pubDate>Wed, 18 Nov 2026 13:35:03 +0900</pubDate>
@@ -60,8 +82,7 @@ Existing pairings and stored logs are preserved. Requires macOS 27 or later.
             <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.2/MochiLog-Mac.dmg" length="119193708" type="application/octet-stream" sparkle:edSignature="wJaHoJyXhzXghIGnQN/uOAQHXXf6p2SS41F5WdrTHE4SjKFj3k0d9t5LnDTjHJstmGVvBybGTwBtug3ipWdrAQ=="/>
         </item>
     </channel>
-</rss>
-<!-- sparkle-signatures:
-edSignature: MPk8peo4xYBVM5Y4kgtBOlvKpgbS/6f2Nscqsthb9fIzt/AHj615aZ6kXBoOqbtu/tijEp0CnECIIQZgokkaCw==
-length: 3414
+</rss><!-- sparkle-signatures:
+edSignature: mkRzX8LFInrzfucBgiJEks9hJt9pQNjYnDuWpysQiBYaJBUBPrq8YNJp62FzUbJ1RQfNUsoU8heJ5Wc5LHeSCw==
+length: 4696
 -->
