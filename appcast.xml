@@ -4,85 +4,31 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>MochiLog Mac</title>
         <item>
-            <title>1.0.4</title>
-            <pubDate>Sat, 05 Dec 2026 16:25:47 +0900</pubDate>
-            <sparkle:version>42</sparkle:version>
-            <sparkle:shortVersionString>1.0.4</sparkle:shortVersionString>
+            <title>1.0.5</title>
+            <pubDate>Sun, 06 Dec 2026 07:55:38 +0000</pubDate>
+            <sparkle:version>43</sparkle:version>
+            <sparkle:shortVersionString>1.0.5</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.4
+            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.5
 
 ## 日本語
 
-・iPhone・iPadとの接続や解析ログの収集に使うライブラリを更新しました。
-・診断情報のZIP書き出しと、アプリのアップデート処理を改善しました。
+・概要・端末・現在のバッテリー・電池ログ・設定・各種シートのUIデザインを洗練し、iPhone/iPadアイコンの出し分けやQRコードの視認性、検索・空状態表示を改善しました。
+・暗号化転送、診断ログの読み込み・フィルタリング、電池ログ一覧やライセンス表示の非同期化など、内部処理を最適化してメモリ使用量と応答性を改善しました。
 
 既存のペアリングと保存済みログを引き継ぎます。対応環境はmacOS 27以降です。
 
 ## English
 
-• Updated the libraries used to connect to iPhone and iPad and collect analytics logs.
-• Improved diagnostic ZIP exports and the app update process.
+• Refined the UI across Overview, Devices, Live Battery, Battery Logs, Settings, and sheets, including distinct iPhone/iPad icons, clearer pairing QR display, and improved search and empty states.
+• Optimized encrypted transfer, single-pass diagnostic log inspection, and asynchronous loading for battery logs and licenses to improve memory usage and responsiveness.
 
 Existing pairings and stored logs are preserved. Requires macOS 27 or later.
 ]]></description>
-            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.4/MochiLog-Mac.dmg" length="119895221" type="application/octet-stream" sparkle:edSignature="4A4XIVybT5VHR3lRhrINRy8pNLX/x3eRxkDPCUsPYhWimRv2hWPc6iSNO9k2iUdyAEgMC8/DAIdVPC8A3pCmAw=="></enclosure>
-        </item>
-        <item>
-            <title>1.0.3</title>
-            <pubDate>Wed, 18 Nov 2026 13:35:03 +0900</pubDate>
-            <sparkle:version>41</sparkle:version>
-            <sparkle:shortVersionString>1.0.3</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.3
-
-## 日本語
-
-・ペアリング時のローカルネットワーク権限の確認と、設定への案内を追加しました。
-・無線接続と診断サービスの互換性を改善しました。
-・ログ収集に失敗したときの結果表示と診断情報を修正しました。
-
-既存のペアリングと保存済みログを引き継ぎます。対応環境はmacOS 27以降です。
-
-## English
-
-• Added local network permission checks and guidance to Settings during pairing.
-• Improved compatibility with wireless connections and diagnostic services.
-• Corrected collection failure results and diagnostics.
-
-Existing pairings and stored logs are preserved. Requires macOS 27 or later.
-]]></description>
-            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.3/MochiLog-Mac.dmg" length="122824131" type="application/octet-stream" sparkle:edSignature="EBMVWpSLrdSvw1qyPk1J9NPnr+/9K+Ej87tOxx7LyV6deex/PcCEckXY98Vv2gdoJCyefG//1ca+pY8/f9s/Bg=="/>
-        </item>
-        <item>
-            <title>1.0.2</title>
-            <pubDate>Wed, 18 Nov 2026 13:35:03 +0900</pubDate>
-            <sparkle:version>40</sparkle:version>
-            <sparkle:shortVersionString>1.0.2</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.2
-
-## 日本語
-
-・低速な通信環境で、ログの転送が途中で止まる問題を修正しました。
-・一部の環境でApple Watchのログを送信できない問題を修正しました。
-・端末の検出と診断サービスへの接続の互換性を改善しました。
-・接続や転送に失敗した際の診断情報を改善しました。
-
-既存のペアリングと保存済みログを引き継ぎます。対応環境はmacOS 27以降です。
-
-## English
-
-• Fixed interrupted log transfers on slow connections.
-• Fixed an issue that prevented Apple Watch logs from being sent in some environments.
-• Improved compatibility with device discovery and diagnostic services.
-• Improved diagnostics for failed connections and transfers.
-
-Existing pairings and stored logs are preserved. Requires macOS 27 or later.
-]]></description>
-            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.2/MochiLog-Mac.dmg" length="119193708" type="application/octet-stream" sparkle:edSignature="wJaHoJyXhzXghIGnQN/uOAQHXXf6p2SS41F5WdrTHE4SjKFj3k0d9t5LnDTjHJstmGVvBybGTwBtug3ipWdrAQ=="/>
+            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.5/MochiLog-Mac.dmg" length="122992173" type="application/octet-stream" sparkle:edSignature="8LbDhg+MIgzgp7bnRy4tS5TL3rqn66a3/tCMWEX/+dZiepahFvisYxGPFHMde8imgI/2z8zh3wB62L249amUAg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: mkRzX8LFInrzfucBgiJEks9hJt9pQNjYnDuWpysQiBYaJBUBPrq8YNJp62FzUbJ1RQfNUsoU8heJ5Wc5LHeSCw==
-length: 4696
+edSignature: 9irTfWu076RIDAKDK+J3WkL2RxU8tSwtxWcJ2Ku3USs04efSVE1ZJLk76xkCjwF7Z9o3Hgwp1cHTE3eroOGgAA==
+length: 2196
 -->
