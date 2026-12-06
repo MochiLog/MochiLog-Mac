@@ -9,18 +9,44 @@ struct RawBatteryField: Codable, Equatable {
   var group: String { path.count > 1 ? path[0] : "" }
   var label: String { (path.count > 1 ? Array(path.dropFirst()) : path).joined(separator: " › ") }
   enum Failure: Error { case invalid }
+  private static let validKinds: Set<String> = [
+    "null", "boolean", "number", "string", "data", "date", "dictionary", "array",
+  ]
+  private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+  static func sha256Hex(_ data: Data) -> String {
+    let digest = SHA256.hash(data: data)
+    var out: [UInt8] = []
+    out.reserveCapacity(64)
+    for byte in digest {
+      out.append(hexDigits[Int(byte >> 4)])
+      out.append(hexDigits[Int(byte & 0x0F)])
+    }
+    return String(decoding: out, as: UTF8.self)
+  }
+
+  static func isHex64(_ value: String) -> Bool {
+    let bytes = value.utf8
+    guard bytes.count == 64 else { return false }
+    for b in bytes {
+      let isDigit = b >= 48 && b <= 57
+      let isLowerHex = b >= 97 && b <= 102
+      if !isDigit && !isLowerHex { return false }
+    }
+    return true
+  }
+
   static func decode(_ text: String, revision: String) throws -> [RawBatteryField] {
     let data = Data(text.utf8)
     guard data.count <= 262144,
-      revision.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-      SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == revision
+      isHex64(revision),
+      sha256Hex(data) == revision
     else { throw Failure.invalid }
     let fields = try JSONDecoder().decode([RawBatteryField].self, from: data)
     guard !fields.isEmpty, fields.count <= 10000,
       fields.allSatisfy({
         !$0.path.isEmpty && $0.path.count <= 32 && $0.path.allSatisfy({ $0.count <= 512 })
-          && ["null", "boolean", "number", "string", "data", "date", "dictionary", "array"]
-            .contains($0.kind)
+          && validKinds.contains($0.kind)
           && $0.value.utf8.count <= 524288
       })
     else { throw Failure.invalid }
@@ -111,18 +137,100 @@ enum BatteryPresentation {
   }
 }
 
-/// Session-only diagnostic cache. Never encoded into CompanionState or log storage.
+/// セッション限定の診断キャッシュ（CompanionState やログストレージへは永続化しない）
 struct LiveBatterySnapshot: Codable, Equatable {
+  private static let isoLock = NSLock()
+  private static let isoFormatter = ISO8601DateFormatter()
+
+  static func parseISO8601(_ value: String) -> Date? {
+    isoLock.lock()
+    defer { isoLock.unlock() }
+    return isoFormatter.date(from: value)
+  }
+
+  static func formatISO8601(_ date: Date) -> String {
+    isoLock.lock()
+    defer { isoLock.unlock() }
+    return isoFormatter.string(from: date)
+  }
+
   let version: Int
   let values: [String: Int]
   let revision: String
   let acquiredAt: String
   let charging: Bool?
-  var detailsJSON: String? = nil
-  var detailsRevision: String? = nil
-  var fields: [RawBatteryField] {
-    guard let detailsJSON, let detailsRevision else { return [] }
-    return (try? RawBatteryField.decode(detailsJSON, revision: detailsRevision)) ?? []
+  var detailsJSON: String? = nil {
+    didSet {
+      if oldValue != detailsJSON { refreshDecodedFields() }
+    }
+  }
+  var detailsRevision: String? = nil {
+    didSet {
+      if oldValue != detailsRevision { refreshDecodedFields() }
+    }
+  }
+  /// 毎描画での SHA-256 計算・JSON デコードを避けるための検証済みキャッシュ
+  private var decodedFields: [RawBatteryField] = []
+  var fields: [RawBatteryField] { decodedFields }
+  let parsedAcquiredDate: Date?
+
+  private enum CodingKeys: String, CodingKey {
+    case version, values, revision, acquiredAt, charging, detailsJSON, detailsRevision
+  }
+
+  init(
+    version: Int,
+    values: [String: Int],
+    revision: String,
+    acquiredAt: String,
+    charging: Bool?,
+    detailsJSON: String? = nil,
+    detailsRevision: String? = nil,
+    predecodedFields: [RawBatteryField]? = nil
+  ) {
+    self.version = version
+    self.values = values
+    self.revision = revision
+    self.acquiredAt = acquiredAt
+    self.charging = charging
+    self.detailsJSON = detailsJSON
+    self.detailsRevision = detailsRevision
+    self.parsedAcquiredDate = Self.parseISO8601(acquiredAt)
+    if let predecodedFields {
+      self.decodedFields = predecodedFields
+    } else if let detailsJSON, let detailsRevision {
+      self.decodedFields = (try? RawBatteryField.decode(detailsJSON, revision: detailsRevision)) ?? []
+    } else {
+      self.decodedFields = []
+    }
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let version = try container.decode(Int.self, forKey: .version)
+    let values = try container.decode([String: Int].self, forKey: .values)
+    let revision = try container.decode(String.self, forKey: .revision)
+    let acquiredAt = try container.decode(String.self, forKey: .acquiredAt)
+    let charging = try container.decodeIfPresent(Bool.self, forKey: .charging)
+    let detailsJSON = try container.decodeIfPresent(String.self, forKey: .detailsJSON)
+    let detailsRevision = try container.decodeIfPresent(String.self, forKey: .detailsRevision)
+    self.init(
+      version: version, values: values, revision: revision, acquiredAt: acquiredAt,
+      charging: charging, detailsJSON: detailsJSON, detailsRevision: detailsRevision)
+  }
+
+  static func == (lhs: LiveBatterySnapshot, rhs: LiveBatterySnapshot) -> Bool {
+    lhs.version == rhs.version && lhs.values == rhs.values && lhs.revision == rhs.revision
+      && lhs.acquiredAt == rhs.acquiredAt && lhs.charging == rhs.charging
+      && lhs.detailsJSON == rhs.detailsJSON && lhs.detailsRevision == rhs.detailsRevision
+  }
+
+  private mutating func refreshDecodedFields() {
+    if let detailsJSON, let detailsRevision {
+      decodedFields = (try? RawBatteryField.decode(detailsJSON, revision: detailsRevision)) ?? []
+    } else {
+      decodedFields = []
+    }
   }
 
   static func decode(_ data: Data) throws -> LiveBatterySnapshot {
@@ -132,9 +240,9 @@ struct LiveBatterySnapshot: Codable, Equatable {
       object["version"] as? Int == 1,
       let raw = object["values"] as? [String: Any],
       let revision = object["revision"] as? String,
-      revision.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+      RawBatteryField.isHex64(revision),
       let acquired = object["acquiredAt"] as? String,
-      ISO8601DateFormatter().date(from: acquired) != nil
+      parseISO8601(acquired) != nil
     else {
       throw CollectorError.failed("battery_unavailable")
     }
@@ -155,10 +263,13 @@ struct LiveBatterySnapshot: Codable, Equatable {
     }
     let details = object["detailsJSON"] as? String
     let detailsRevision = object["detailsRevision"] as? String
+    let predecoded: [RawBatteryField]
     if let details, let detailsRevision {
-      _ = try RawBatteryField.decode(details, revision: detailsRevision)
+      predecoded = try RawBatteryField.decode(details, revision: detailsRevision)
     } else if details != nil || detailsRevision != nil {
       throw CollectorError.failed("battery_unavailable")
+    } else {
+      predecoded = []
     }
     guard !values.filter({ $0.key != "CurrentCapacity" }).isEmpty || details != nil else {
       throw CollectorError.failed("battery_unavailable")
@@ -169,7 +280,7 @@ struct LiveBatterySnapshot: Codable, Equatable {
     return LiveBatterySnapshot(
       version: 1, values: values, revision: revision,
       acquiredAt: acquired, charging: charging, detailsJSON: details,
-      detailsRevision: detailsRevision)
+      detailsRevision: detailsRevision, predecodedFields: predecoded)
   }
 
   /// Native interpretation of the helper's lossless plist. Legacy JSON remains supported.
@@ -202,7 +313,7 @@ struct LiveBatterySnapshot: Codable, Equatable {
         text = boolean ? (number.boolValue ? "true" : "false") : number.stringValue
       case let string as String: kind = "string"; text = string
       case let blob as Data: kind = "data"; text = blob.base64EncodedString()
-      case let date as Date: kind = "date"; text = ISO8601DateFormatter().string(from: date)
+      case let date as Date: kind = "date"; text = Self.formatISO8601(date)
       case is [String: Any]: kind = "dictionary"; text = "{}"
       case is [Any]: kind = "array"; text = "[]"
       default: throw RawBatteryField.Failure.invalid
@@ -239,13 +350,12 @@ struct LiveBatterySnapshot: Codable, Equatable {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     let details = try encoder.encode(fields)
     guard details.count <= 262144 else { throw RawBatteryField.Failure.invalid }
-    let hash: (Data) -> String = {
-      SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined()
-    }
     return LiveBatterySnapshot(
-      version: 1, values: values, revision: hash(coreData),
-      acquiredAt: ISO8601DateFormatter().string(from: Date()), charging: charging,
-      detailsJSON: String(decoding: details, as: UTF8.self), detailsRevision: hash(details))
+      version: 1, values: values, revision: RawBatteryField.sha256Hex(coreData),
+      acquiredAt: Self.formatISO8601(Date()), charging: charging,
+      detailsJSON: String(decoding: details, as: UTF8.self),
+      detailsRevision: RawBatteryField.sha256Hex(details),
+      predecodedFields: fields)
   }
 }
 
@@ -261,9 +371,9 @@ final class LiveBatteryCache: @unchecked Sendable {
     lock.lock(); defer { lock.unlock() }
     snapshots.removeValue(forKey: id); failures.remove(id)
   }
-  func response(
+  func responseObject(
     for id: UUID, revision: String?, includesDetails: Bool = false, detailsRevision: String? = nil
-  ) -> Data? {
+  ) -> [String: Any] {
     lock.lock(); defer { lock.unlock() }
     var object: [String: Any] = [
       "type": "live-battery", "version": 1,
@@ -285,7 +395,16 @@ final class LiveBatteryCache: @unchecked Sendable {
         if let charging = snapshot.charging { object["charging"] = charging }
       }
     }
-    return try? JSONSerialization.data(withJSONObject: object)
+    return object
+  }
+
+  func response(
+    for id: UUID, revision: String?, includesDetails: Bool = false, detailsRevision: String? = nil
+  ) -> Data? {
+    try? JSONSerialization.data(
+      withJSONObject: responseObject(
+        for: id, revision: revision, includesDetails: includesDetails,
+        detailsRevision: detailsRevision))
   }
 }
 

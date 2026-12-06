@@ -45,15 +45,17 @@ final class TransferWriteLoop: @unchecked Sendable {
       finish(nil)
       return
     }
-    let end = min(packet.count, offset + 64 * 1024)
-    sender(packet.subdata(in: offset..<end)) { [self] error in
+    let start = packet.startIndex + offset
+    let endOffset = min(packet.count, offset + 64 * 1024)
+    let end = packet.startIndex + endOffset
+    sender(packet[start..<end]) { [self] error in
       queue.async { [self] in
         guard !stopped else { return }
         if let error {
           finish(error)
           return
         }
-        offset = end
+        offset = endOffset
         timer?.schedule(deadline: .now() + idleTimeout)
         sendNext()
       }

@@ -100,6 +100,7 @@ enum NativeDiagnostics {
 final class DiagnosticSnapshotStore: @unchecked Sendable {
   private let lock = NSLock()
   let directory: URL
+  private var lastPrunedKey: String?
   init(root: URL) {
     directory = root.appendingPathComponent("NativeDiagnostics", isDirectory: true)
   }
@@ -109,16 +110,24 @@ final class DiagnosticSnapshotStore: @unchecked Sendable {
     let data = try NativeDiagnostics.encode(snapshot)
     lock.lock(); defer { lock.unlock() }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    for name in ["current.json", SupportDiagnostics.dayString(date) + ".json"] {
+    let today = SupportDiagnostics.dayString(date)
+    for name in ["current.json", today + ".json"] {
       let target = directory.appendingPathComponent(name)
       try data.write(to: target, options: .atomic)
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
     }
-    pruneUnlocked(retentionDays: retentionDays, at: date)
+    let clampedRetention = min(365, max(7, retentionDays))
+    let pruneKey = "\(today)|\(clampedRetention)"
+    if lastPrunedKey != pruneKey {
+      pruneUnlocked(retentionDays: clampedRetention, at: date)
+      lastPrunedKey = pruneKey
+    }
   }
   func prune(retentionDays: Int, at date: Date = Date()) {
     lock.lock(); defer { lock.unlock() }
-    pruneUnlocked(retentionDays: retentionDays, at: date)
+    let clampedRetention = min(365, max(7, retentionDays))
+    pruneUnlocked(retentionDays: clampedRetention, at: date)
+    lastPrunedKey = "\(SupportDiagnostics.dayString(date))|\(clampedRetention)"
   }
   private func pruneUnlocked(retentionDays: Int, at date: Date) {
     let cutoff = SupportDiagnostics.dayString(

@@ -64,7 +64,7 @@ enum DiagnosticRoutes {
       peer: cache.peer.flatMap(privateLANAddress), peerAt: time(cache.peerAt),
       hints: cache.hints.prefix(4).compactMap(privateLANAddress), hintsAt: time(cache.hintsAt),
       verified: cache.verified.flatMap(privateLANAddress), verifiedAt: time(cache.verifiedAt),
-      candidates: candidates(for: device).prefix(8).map {
+      candidates: candidates(for: device, cache: cache, at: Date()).prefix(8).map {
         Report.Endpoint(address: $0.address, source: $0.source)
       })
   }
@@ -125,8 +125,15 @@ enum DiagnosticRoutes {
   }
   static func candidates(for device: PairedDevice, at now: Date = Date()) -> [Candidate] {
     if let address = device.manualAddress { return [Candidate(address: address, source: "manual")] }
-    lock.lock(); defer { lock.unlock() }
+    lock.lock()
     let cache = load(device.physicalDeviceID)
+    lock.unlock()
+    return candidates(for: device, cache: cache, at: now)
+  }
+
+  private static func candidates(for device: PairedDevice, cache: Cache, at now: Date) -> [Candidate]
+  {
+    if let address = device.manualAddress { return [Candidate(address: address, source: "manual")] }
     func fresh(_ date: Date?, seconds: Double) -> Bool {
       guard let date else { return false }
       return (0...seconds).contains(now.timeIntervalSince(date))

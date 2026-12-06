@@ -89,10 +89,18 @@ nonisolated final class NetworkAccessDiagnostics: @unchecked Sendable {
     return entries
   }
 
-  static func now() -> String {
+  private static let nowFormatterLock = NSLock()
+  private static let nowFormatter: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
     formatter.timeZone = .autoupdatingCurrent
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter.string(from: Date())
+    return formatter
+  }()
+
+  static func now() -> String {
+    nowFormatterLock.lock()
+    defer { nowFormatterLock.unlock() }
+    nowFormatter.timeZone = .autoupdatingCurrent
+    return nowFormatter.string(from: Date())
   }
 }

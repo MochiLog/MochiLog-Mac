@@ -10,6 +10,8 @@ struct MacTransferSupportView: View {
   @State private var incidentDate = Date()
   @State private var errorMessage: String?
   @State private var isPreparing = false
+  @State private var hasCrashReport = false
+  @State private var hasPhoneReport = true
   private var valid: Bool {
     [nickname, email, message].allSatisfy {
       !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -17,18 +19,30 @@ struct MacTransferSupportView: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: 14) {
       Text(MacTransferL10n.text("mt_022"))
         .font(.title2.bold())
       Text(MacTransferL10n.text("mt_031"))
         .foregroundStyle(.secondary)
       TextField(MacTransferL10n.text("mt_032"), text: $nickname)
+        .textFieldStyle(.roundedBorder)
       TextField(MacTransferL10n.text("mt_033"), text: $email)
+        .textFieldStyle(.roundedBorder)
         .textContentType(.emailAddress)
       Text(MacTransferL10n.text("mt_034"))
+        .font(.subheadline.weight(.medium))
       TextEditor(text: $message)
         .frame(height: 130)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+        .padding(4)
+        .background(
+          Color(nsColor: .textBackgroundColor),
+          in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(.separator.opacity(0.6), lineWidth: 1)
+        }
       DatePicker(
         MacTransferL10n.text("mt_log_incident"), selection: $incidentDate,
         displayedComponents: [.date, .hourAndMinute])
@@ -39,22 +53,23 @@ struct MacTransferSupportView: View {
         systemImage: "doc.text"
       )
       .font(.callout).foregroundStyle(.secondary)
-      if CrashDiagnostics.latest() != nil {
+      if hasCrashReport {
         Label(
           MacTransferL10n.text("mt_crash_attachment"),
           systemImage: "waveform.path.ecg"
         )
         .font(.caption).foregroundStyle(.secondary)
       }
-      if device.flatMap({ SupportDiagnostics.phoneReport(for: $0) }) == nil {
+      if !hasPhoneReport {
         Text(MacTransferL10n.text("mt_036"))
           .font(.caption).foregroundStyle(.orange)
       }
       if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
-      if isPreparing { ProgressView().controlSize(.small) }
-      HStack {
+      HStack(spacing: 10) {
+        if isPreparing { ProgressView().controlSize(.small) }
         Spacer()
         Button(MacTransferL10n.text("mt_037")) { dismiss() }
+          .keyboardShortcut(.cancelAction)
         Button(MacTransferL10n.text("mt_038")) { compose() }
           .buttonStyle(.borderedProminent)
           .disabled(!valid || isPreparing)
@@ -62,6 +77,18 @@ struct MacTransferSupportView: View {
     }
     .padding(24)
     .frame(width: 560)
+    .task(id: device?.physicalDeviceID) {
+      let targetDevice = device
+      let status = await Task.detached(priority: .utility) {
+        (
+          CrashDiagnostics.latest() != nil,
+          targetDevice.flatMap { SupportDiagnostics.phoneReport(for: $0) } != nil
+        )
+      }.value
+      guard !Task.isCancelled else { return }
+      hasCrashReport = status.0
+      hasPhoneReport = status.1
+    }
   }
 
   private func compose() {

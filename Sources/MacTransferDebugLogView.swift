@@ -19,7 +19,9 @@ struct MacTransferDebugLogView: View {
       Text(MacTransferL10n.text("mt_043")).foregroundStyle(.secondary)
       HStack {
         Picker(MacTransferL10n.text("mt_log_retention"), selection: $retentionDays) {
-          ForEach([7, 30, 90, 180, 365], id: \.self) { Text("\($0)").tag($0) }
+          ForEach([7, 30, 90, 180, 365], id: \.self) {
+            Text("\($0)").monospacedDigit().tag($0)
+          }
         }.frame(maxWidth: 170)
         Spacer()
         Button(MacTransferL10n.text("mt_log_delete"), role: .destructive) {
@@ -41,9 +43,14 @@ struct MacTransferDebugLogView: View {
         }
       }
       HStack {
-        Button(MacTransferL10n.text("mt_015")) { revision += 1 }
+        Button {
+          revision += 1
+        } label: {
+          Label(MacTransferL10n.text("mt_015"), systemImage: "arrow.clockwise")
+        }
         Spacer()
         Button(MacTransferL10n.text("mt_037")) { dismiss() }
+          .keyboardShortcut(.cancelAction)
       }
     }
     .padding(24)
@@ -143,7 +150,14 @@ private struct DiagnosticLogPanel: View {
       }
       .id(page)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+      .background(
+        Color(nsColor: .controlBackgroundColor),
+        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+      )
+      .overlay {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .strokeBorder(.separator.opacity(0.45), lineWidth: 1)
+      }
       HStack {
         Button(MacTransferL10n.text("mt_log_previous")) { page -= 1 }
           .disabled(loading || page == 0)
@@ -152,7 +166,10 @@ private struct DiagnosticLogPanel: View {
           String(
             format: MacTransferL10n.text("mt_log_page"),
             pages.isEmpty ? 0 : page + 1, pages.count)
-        ).font(.caption).foregroundStyle(.secondary)
+        )
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
         Spacer()
         Button(MacTransferL10n.text("mt_log_next")) { page += 1 }
           .disabled(loading || page + 1 >= pages.count)
@@ -184,10 +201,10 @@ private struct DiagnosticLogPanel: View {
         } else {
           raw = day.map { SupportDiagnostics.logText(for: $0) } ?? SupportDiagnostics.macLogText()
         }
-        let filtered = DiagnosticLogViewer.text(raw, category: category)
+        let inspected = DiagnosticLogViewer.inspect(raw, category: category)
         return (
-          DiagnosticLogViewer.categories(in: raw), filtered,
-          DiagnosticLogViewer.pages(filtered)
+          inspected.categories, inspected.filtered,
+          DiagnosticLogViewer.pages(inspected.filtered)
         )
       }.value
       guard !Task.isCancelled else { return }

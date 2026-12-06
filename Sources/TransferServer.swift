@@ -965,14 +965,12 @@ final class TransferServer: @unchecked Sendable {
             && cloudSharing.scope(source.physicalDeviceID, now: now) == scope)
       }
       let sourceID = request.liveBatterySourceID ?? device.physicalDeviceID
-      guard allowed.contains(where: { $0.physicalDeviceID == sourceID }),
-        let bytes = liveBattery.response(
-          for: sourceID,
-          revision: request.liveBatteryRevision,
-          includesDetails: request.liveBatteryDetailsVersion == "1",
-          detailsRevision: request.liveBatteryDetailsRevision),
-        var object = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
-      else { return nil }
+      guard allowed.contains(where: { $0.physicalDeviceID == sourceID }) else { return nil }
+      var object = liveBattery.responseObject(
+        for: sourceID,
+        revision: request.liveBatteryRevision,
+        includesDetails: request.liveBatteryDetailsVersion == "1",
+        detailsRevision: request.liveBatteryDetailsRevision)
       if request.liveBatterySharedVersion == "1" {
         object["sharedVersion"] = 1
         object["sourcePhysicalDeviceID"] = sourceID.uuidString
@@ -1137,7 +1135,7 @@ final class TransferServer: @unchecked Sendable {
           return nil
         }
         let bytes = try Data(contentsOf: offered, options: .mappedIfSafe)
-        let actual = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let actual = RawBatteryField.sha256Hex(bytes)
         let forced = FileManager.default.fileExists(atPath: offered.path + ".force-resend")
         if actual == digest && decision == "have" && !forced {
           if token.hasPrefix("Shared::") {
@@ -1179,7 +1177,7 @@ final class TransferServer: @unchecked Sendable {
       let content = try next.map { try Data(contentsOf: $0, options: .mappedIfSafe) } ?? Data()
       if offerEnabled, let next {
         guard content.count <= 64 * 1024 * 1024 else { return nil }
-        let digest = SHA256.hash(data: content).map { String(format: "%02x", $0) }.joined()
+        let digest = RawBatteryField.sha256Hex(content)
         let forced = FileManager.default.fileExists(atPath: next.path + ".force-resend")
         SupportDiagnostics.record(
           "\(device.name): preflight offer \(CloudSharedLogToken.debugLabel(name)); SHA-256 \(digest.prefix(12)); bytes=\(content.count); forced=\(forced)"
@@ -1198,13 +1196,15 @@ final class TransferServer: @unchecked Sendable {
       guard content.count <= 64 * 1024 * 1024,
         let nameData = name.data(using: .utf8), nameData.count <= 1024
       else { throw CollectorError.failed(MacTransferL10n.text("mt_c_07")) }
-      var plain = Data()
+      let trailing =
+        name.isEmpty ? Self.cloudCapability(SupportDiagnostics.macReport(for: device)) : Data()
+      var plain = Data(capacity: 2 + nameData.count + content.count + trailing.count)
       plain.append(UInt8(nameData.count >> 8))
       plain.append(UInt8(nameData.count & 0xff))
       plain.append(nameData)
       plain.append(content)
-      if name.isEmpty {
-        plain.append(Self.cloudCapability(SupportDiagnostics.macReport(for: device)))
+      if !trailing.isEmpty {
+        plain.append(trailing)
       }
       let responseContext = Data(
         "v2|response|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
@@ -1216,9 +1216,11 @@ final class TransferServer: @unchecked Sendable {
         throw CollectorError.failed(MacTransferL10n.text("mt_c_08"))
       }
       var length = UInt32(combined.count).bigEndian
-      let prefix = withUnsafeBytes(of: &length) { Data($0) }
+      var frame = Data(capacity: 4 + combined.count)
+      withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
+      frame.append(combined)
       return PreparedResponse(
-        data: prefix + combined, deviceID: device.physicalDeviceID, requestID: request.nonce,
+        data: frame, deviceID: device.physicalDeviceID, requestID: request.nonce,
         file: CloudSharedLogToken.debugLabel(name))
     } catch {
       let problem = error as NSError
@@ -1249,9 +1251,12 @@ final class TransferServer: @unchecked Sendable {
     }
     let nameData = Data(name.utf8)
     guard nameData.count <= 1024 else { throw CollectorError.failed("Invalid log token") }
-    var plain = Data([UInt8(nameData.count >> 8), UInt8(nameData.count & 0xff)])
+    let payload = name.isEmpty ? Self.cloudCapability(content) : content
+    var plain = Data(capacity: 2 + nameData.count + payload.count)
+    plain.append(UInt8(nameData.count >> 8))
+    plain.append(UInt8(nameData.count & 0xff))
     plain.append(nameData)
-    plain.append(name.isEmpty ? Self.cloudCapability(content) : content)
+    plain.append(payload)
     let context = Data(
       "v2|response|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
         .utf8)
@@ -1260,8 +1265,11 @@ final class TransferServer: @unchecked Sendable {
       authenticating: context)
     guard let combined = sealed.combined else { throw CollectorError.failed("Unable to seal log") }
     var length = UInt32(combined.count).bigEndian
+    var frame = Data(capacity: 4 + combined.count)
+    withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
+    frame.append(combined)
     return PreparedResponse(
-      data: withUnsafeBytes(of: &length) { Data($0) } + combined,
+      data: frame,
       deviceID: device.physicalDeviceID, requestID: request.nonce,
       file: CloudSharedLogToken.debugLabel(name))
   }
@@ -1269,13 +1277,23 @@ final class TransferServer: @unchecked Sendable {
 
 extension Data {
   fileprivate init?(hex: String) {
-    guard hex.count == 64 else { return nil }
-    var result = Data()
-    for index in stride(from: 0, to: hex.count, by: 2) {
-      let start = hex.index(hex.startIndex, offsetBy: index)
-      let end = hex.index(start, offsetBy: 2)
-      guard let byte = UInt8(hex[start..<end], radix: 16) else { return nil }
-      result.append(byte)
+    let bytes = Array(hex.utf8)
+    guard bytes.count == 64 else { return nil }
+    @inline(__always)
+    func nibble(_ c: UInt8) -> UInt8? {
+      switch c {
+      case 48...57: return c - 48
+      case 97...102: return c - 87
+      case 65...70: return c - 55
+      default: return nil
+      }
+    }
+    var result = Data(capacity: 32)
+    var index = 0
+    while index < 64 {
+      guard let hi = nibble(bytes[index]), let lo = nibble(bytes[index + 1]) else { return nil }
+      result.append((hi << 4) | lo)
+      index += 2
     }
     self = result
   }

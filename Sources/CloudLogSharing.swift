@@ -66,9 +66,7 @@ final class CloudLogSharing {
     {
       return queued
     }
-    return BatteryLogStorage.list(devices: devices).first {
-      !$0.pending && $0.deviceID == parsed.origin && base($0) == parsed.base
-    }?.url
+    return BatteryLogStorage.archiveFile(for: parsed.base, deviceID: parsed.origin)
   }
   private func base(_ row: StoredBatteryLog) -> String {
     ([row.kind] + (row.source.map { [$0] } ?? []) + [row.name]).joined(separator: "::")
@@ -95,9 +93,7 @@ final class CloudLogSharing {
     if let cached = digests[file.path], cached.size == size, cached.modified == modified {
       return cached.digest
     }
-    let value = SHA256.hash(data: try Data(contentsOf: file, options: .mappedIfSafe)).map {
-      String(format: "%02x", $0)
-    }.joined()
+    let value = RawBatteryField.sha256Hex(try Data(contentsOf: file, options: .mappedIfSafe))
     if digests.count >= 512 { digests.removeAll(keepingCapacity: true) }
     digests[file.path] = (size, modified, value)
     return value
@@ -108,9 +104,7 @@ final class CloudLogSharing {
     guard ((attributes[.size] as? NSNumber)?.int64Value ?? Int64.max) <= 64 * 1024 * 1024 else {
       throw CollectorError.failed("Shared log exceeds size limit")
     }
-    let digest = SHA256.hash(data: try Data(contentsOf: file, options: .mappedIfSafe)).map {
-      String(format: "%02x", $0)
-    }.joined()
+    let digest = RawBatteryField.sha256Hex(try Data(contentsOf: file, options: .mappedIfSafe))
     var values = try receipts(recipient)
     values[Self.receiptKey(token, digest: digest)] = Date().timeIntervalSince1970
     if values.count > 10_000 {

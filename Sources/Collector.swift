@@ -554,7 +554,7 @@ enum Collector {
   ) throws -> UnclassifiedObservation? {
     let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
     guard !bytes.isEmpty else { return nil }
-    let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    let fingerprint = RawBatteryField.sha256Hex(bytes)
     if let previous, previous.fingerprint == fingerprint {
       // Early retries may recover a report while it is being generated. They
       // must not turn three pulls in ten minutes into permanent exclusion.
@@ -879,13 +879,17 @@ enum Collector {
             return false
           }
           if remote.source == nil && delivered.contains(name) { return false }
-          let host = try? directory(for: device, kind: .host, source: remote.source)
-            .appendingPathComponent(name)
-          let watch = try? directory(for: device, kind: .watch, source: remote.source)
-            .appendingPathComponent(name)
-          return ![host, watch].compactMap { $0 }.contains {
-            FileManager.default.fileExists(atPath: $0.path)
+          // 存在チェックではディレクトリを作成せずパスのみ構築する
+          var hostBase = destination.appendingPathComponent(LogKind.host.rawValue, isDirectory: true)
+          var watchBase = destination.appendingPathComponent(
+            LogKind.watch.rawValue, isDirectory: true)
+          if let source = remote.source {
+            hostBase.appendPathComponent(source, isDirectory: true)
+            watchBase.appendPathComponent(source, isDirectory: true)
           }
+          let fm = FileManager.default
+          return !fm.fileExists(atPath: hostBase.appendingPathComponent(name).path)
+            && !fm.fileExists(atPath: watchBase.appendingPathComponent(name).path)
         }, rechecked: Set(rechecks.keys)), attempts: rechecks)
     var retryHeld = remoteFiles.filter { (rechecks[$0.token] ?? .distantPast) > now }.count
     SupportDiagnostics.record(
@@ -1014,46 +1018,46 @@ enum Collector {
           SupportDiagnostics.record(
             "\(device.name): battery report stored; file=\(name); kind=\(kind.rawValue); source=\(remote.source ?? "host")"
           )
-        } else if try shouldRecheckUnclassified(downloaded) || !remote.path.contains("/Retired/")
-          || isLikelyDailyReport(remote)
-        {
-          let size = (try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-          let uncertain = try shouldRecheckUnclassified(downloaded)
-          let observation =
-            uncertain
-            ? nil
-            : try observeUnclassified(
-              downloaded,
-              previous: observations[remote.token])
-          if let observation, observation.confirmations >= 3 {
-            try markDelivered(remote.token, for: device)
-            rechecks.removeValue(forKey: remote.token)
-            observations.removeValue(forKey: remote.token)
-            try saveRechecks(rechecks, for: device)
-            try saveObservations(observations, for: device)
-            skipped += 1
-            SupportDiagnostics.record(
-              "\(device.name): excluded stable non-battery \(name); bytes=\(size); confirmations=3")
-          } else {
-            if let observation { observations[remote.token] = observation }
-            try saveObservations(observations, for: device)
-            let retryAt = unclassifiedRetryAt(name: name)
-            rechecks[remote.token] = retryAt
-            try saveRechecks(rechecks, for: device)
-            deferred += 1
-            SupportDiagnostics.record(
-              "\(device.name): deferred unclassified \(name); bytes=\(size); confirmations=\(observation?.confirmations ?? 0); retry=\(SupportDiagnostics.localTime(retryAt))"
-            )
-          }
         } else {
-          try markDelivered(remote.token, for: device)
-          if rechecks.removeValue(forKey: remote.token) != nil {
-            try saveRechecks(rechecks, for: device)
+          let uncertain = try shouldRecheckUnclassified(downloaded)
+          if uncertain || !remote.path.contains("/Retired/") || isLikelyDailyReport(remote) {
+            let size = (try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            let observation =
+              uncertain
+              ? nil
+              : try observeUnclassified(
+                downloaded,
+                previous: observations[remote.token])
+            if let observation, observation.confirmations >= 3 {
+              try markDelivered(remote.token, for: device)
+              rechecks.removeValue(forKey: remote.token)
+              observations.removeValue(forKey: remote.token)
+              try saveRechecks(rechecks, for: device)
+              try saveObservations(observations, for: device)
+              skipped += 1
+              SupportDiagnostics.record(
+                "\(device.name): excluded stable non-battery \(name); bytes=\(size); confirmations=3")
+            } else {
+              if let observation { observations[remote.token] = observation }
+              try saveObservations(observations, for: device)
+              let retryAt = unclassifiedRetryAt(name: name)
+              rechecks[remote.token] = retryAt
+              try saveRechecks(rechecks, for: device)
+              deferred += 1
+              SupportDiagnostics.record(
+                "\(device.name): deferred unclassified \(name); bytes=\(size); confirmations=\(observation?.confirmations ?? 0); retry=\(SupportDiagnostics.localTime(retryAt))"
+              )
+            }
+          } else {
+            try markDelivered(remote.token, for: device)
+            if rechecks.removeValue(forKey: remote.token) != nil {
+              try saveRechecks(rechecks, for: device)
+            }
+            if observations.removeValue(forKey: remote.token) != nil {
+              try saveObservations(observations, for: device)
+            }
+            skipped += 1
           }
-          if observations.removeValue(forKey: remote.token) != nil {
-            try saveObservations(observations, for: device)
-          }
-          skipped += 1
         }
       } catch {
         failed += 1

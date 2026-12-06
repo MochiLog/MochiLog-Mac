@@ -11,6 +11,7 @@ final class PCNetworkPermissionCheck: ObservableObject {
   @Published private(set) var isChecking = false
   private var browser: NWBrowser?
   private var deadline: Task<Void, Never>?
+  private let browserQueue = DispatchQueue(label: "net.ryuya-dev.MochiLog.pairing-permission")
 
   init() { refresh() }
 
@@ -45,7 +46,7 @@ final class PCNetworkPermissionCheck: ObservableObject {
         self.refresh()
       }
     }
-    browser.start(queue: DispatchQueue(label: "net.ryuya-dev.MochiLog.pairing-permission"))
+    browser.start(queue: browserQueue)
     deadline = Task { [weak self] in
       do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
       guard let self, let active = self.browser, ObjectIdentifier(active) == browserID else {

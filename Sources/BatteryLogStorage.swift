@@ -26,6 +26,27 @@ enum BatteryLogStorage {
   private static let capacityKey = "BatteryLogArchiveLimitMB"
   private static let monthsKey = "BatteryLogArchiveRetentionMonths"
   private static let retainKey = "BatteryLogArchiveAfterDelivery"
+  private static let formatterLock = NSLock()
+  private static let tokyoDayFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(identifier: "Asia/Tokyo")
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+  }()
+  private static let utcDayFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+  }()
+  private static let utcCalendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    return calendar
+  }()
+  private static let gregorianCalendar = Calendar(identifier: .gregorian)
   static var archiveRoot: URL {
     Collector.root.appendingPathComponent(archiveName, isDirectory: true)
   }
@@ -47,14 +68,12 @@ enum BatteryLogStorage {
   ) throws {
     let url = receiptsURL(for: device)
     let cutoff =
-      Calendar(identifier: .gregorian).date(
+      gregorianCalendar.date(
         byAdding: .day, value: -14,
         to: Date()) ?? .distantPast
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(identifier: "Asia/Tokyo")
-    formatter.dateFormat = "yyyy-MM-dd"
-    let oldestDay = formatter.string(from: cutoff)
+    formatterLock.lock()
+    let oldestDay = tokyoDayFormatter.string(from: cutoff)
+    formatterLock.unlock()
     var values = receipts(for: device).filter { $0.day >= oldestDay }
     if !values.contains(where: {
       $0.kind == receipt.kind && $0.source == receipt.source && $0.day == receipt.day
@@ -147,11 +166,48 @@ enum BatteryLogStorage {
     return rows.sorted { $0.storedAt > $1.storedAt }
   }
 
+  /// 特定 1 台分のキューとアーカイブのみを走査する（他端末のディレクトリ走査を回避）
+  static func list(for device: PairedDevice) -> [StoredBatteryLog] {
+    var rows: [StoredBatteryLog] = []
+    if let queue = try? Collector.directory(for: device) {
+      rows += scan(
+        queue, deviceID: device.physicalDeviceID,
+        deviceName: device.name, pending: true)
+    }
+    let folder = archiveRoot.appendingPathComponent(
+      device.physicalDeviceID.uuidString, isDirectory: true)
+    if FileManager.default.fileExists(atPath: folder.path) {
+      rows += scan(
+        folder, deviceID: device.physicalDeviceID,
+        deviceName: device.name, pending: false)
+    }
+    return rows.sorted { $0.storedAt > $1.storedAt }
+  }
+
+  /// base（例: `Host::Analytics-...` / `Watch::<source>::Analytics-...`）からアーカイブファイルを O(1) で直接解決する
+  static func archiveFile(for base: String, deviceID: UUID) -> URL? {
+    let parts = base.components(separatedBy: "::")
+    guard (parts.count == 2 && parts[0] == "Host") || (parts.count == 3 && parts[0] == "Watch"),
+      let name = parts.last, name.hasPrefix("Analytics-"), name.hasSuffix(".ips.ca.synced")
+    else { return nil }
+    let root = archiveRoot.appendingPathComponent(deviceID.uuidString, isDirectory: true)
+      .standardizedFileURL
+    var candidate = root
+    for part in parts {
+      candidate.appendPathComponent(part)
+    }
+    let standardized = candidate.standardizedFileURL
+    guard standardized.path.hasPrefix(root.path + "/"),
+      FileManager.default.fileExists(atPath: standardized.path)
+    else { return nil }
+    return standardized
+  }
+
   // Only verified battery logs reach the queue or archive. Do not infer a
   // watch-free iPhone from an empty Watch folder: its log may arrive later.
   static func hasRequiredDailyLogs(for device: PairedDevice, on day: String) -> Bool {
     hasRequiredDailyLogs(
-      model: device.model, rows: list(devices: [device]), on: day,
+      model: device.model, rows: list(for: device), on: day,
       receipts: receipts(for: device))
   }
 
@@ -167,18 +223,13 @@ enum BatteryLogStorage {
     }
     if model.hasPrefix("iPad") { return true }
     guard model.hasPrefix("iPhone") else { return false }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    formatter.dateFormat = "yyyy-MM-dd"
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = formatter.timeZone
-    guard let date = formatter.date(from: day),
-      let weekStart = calendar.date(
-        byAdding: .day,
-        value: -6, to: date)
-    else { return false }
-    let oldestRelevantDay = formatter.string(from: weekStart)
+    formatterLock.lock()
+    let date = utcDayFormatter.date(from: day)
+    let oldestRelevantDay: String? = date.flatMap { d in
+      utcCalendar.date(byAdding: .day, value: -6, to: d).map { utcDayFormatter.string(from: $0) }
+    }
+    formatterLock.unlock()
+    guard let oldestRelevantDay else { return false }
     let expectedWatches = Set(
       rows.filter {
         $0.kind == "Watch" && $0.logDay >= oldestRelevantDay && $0.logDay <= day
@@ -206,6 +257,7 @@ enum BatteryLogStorage {
         at: root,
         includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
     else { return [] }
+    let rootPrefix = root.standardizedFileURL.path + "/"
     return files.compactMap { element -> StoredBatteryLog? in
       guard let url = element as? URL,
         url.lastPathComponent.hasPrefix("Analytics-"),
@@ -215,10 +267,9 @@ enum BatteryLogStorage {
         ]),
         values.isRegularFile == true
       else { return nil }
-      let rootPath = root.standardizedFileURL.path
       let filePath = url.standardizedFileURL.path
-      guard filePath.hasPrefix(rootPath + "/") else { return nil }
-      let relative = String(filePath.dropFirst(rootPath.count + 1))
+      guard filePath.hasPrefix(rootPrefix) else { return nil }
+      let relative = String(filePath.dropFirst(rootPrefix.count))
       let parts = relative.split(separator: "/").map(String.init)
       guard
         parts.count == 1
@@ -311,7 +362,9 @@ enum BatteryLogStorage {
     }
     let limit = Int64(limitMB) * 1_000_000
     var total = retained.reduce(Int64(0)) { $0 + $1.1 }
-    for (url, size, _) in retained.sorted(by: { $0.2 < $1.2 }) where total > limit {
+    guard total > limit else { return }
+    for (url, size, _) in retained.sorted(by: { $0.2 < $1.2 }) {
+      guard total > limit else { break }
       try FileManager.default.removeItem(at: url)
       total -= size
     }

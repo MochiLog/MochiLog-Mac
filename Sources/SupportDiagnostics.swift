@@ -12,14 +12,45 @@ enum SupportDiagnostics {
   private static let migratedKey = "MochiLogDebugArchiveMigrated"
   private static let eventLock = NSLock()
   private static let snapshotLock = NSLock()
+  private static let formatterLock = NSLock()
   private static var manifestSnapshots: [UUID: (Date, [String: Int])] = [:]
   private static let nativeStore = DiagnosticSnapshotStore(root: Collector.root)
+  /// `eventLock` 保護下の最新イベントキャッシュ（パス変更や削除時に無効化）
+  private static var cachedEventsPath: String?
+  private static var cachedEvents: [String]?
+  private static var lastPrunedDay: String?
+  private static var lastPrunedRootPath: String?
+  private static let dayFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = .autoupdatingCurrent
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+  }()
+  private static let localISOFormatter: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.timeZone = .autoupdatingCurrent
+    return formatter
+  }()
+  private static let utcISOFormatter = ISO8601DateFormatter()
 
   private static func recentEvents() -> [String] {
+    let path = eventsURL.path
+    if cachedEventsPath == path, let cachedEvents {
+      return cachedEvents
+    }
     guard let data = BoundedDiagnosticFile.read(eventsURL, maximum: 1_048_576),
       let events = try? JSONDecoder().decode([String].self, from: data)
-    else { return [] }
-    return events.suffix(500).map { String($0.prefix(1200)) }
+    else {
+      cachedEventsPath = path
+      cachedEvents = []
+      return []
+    }
+    let trimmed = events.suffix(500).map { String($0.prefix(1200)) }
+    cachedEventsPath = path
+    cachedEvents = trimmed
+    return trimmed
   }
 
   static func nativeSnapshot(status: String, devices: [PairedDevice]) -> NativeDiagnostics.Snapshot
@@ -52,6 +83,7 @@ enum SupportDiagnostics {
       eventLock.lock()
       defer { eventLock.unlock() }
       UserDefaults.standard.set(min(365, max(7, newValue)), forKey: retentionKey)
+      lastPrunedDay = nil
       pruneArchive()
       prunePhoneArchives()
       nativeStore.prune(retentionDays: retentionDays)
@@ -98,23 +130,22 @@ enum SupportDiagnostics {
     defer { eventLock.unlock() }
     for day in storedDays() { DiagnosticLogArchive.removeDay(day, root: archiveDirectory) }
     try? FileManager.default.removeItem(at: eventsURL)
+    cachedEventsPath = nil
+    cachedEvents = nil
+    lastPrunedDay = nil
     nativeStore.clear()
     UserDefaults.standard.set(true, forKey: migratedKey)
   }
 
   static func dayString(_ date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.timeZone = .autoupdatingCurrent
-    formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.string(from: date)
+    formatterLock.lock()
+    defer { formatterLock.unlock() }
+    dayFormatter.timeZone = .autoupdatingCurrent
+    return dayFormatter.string(from: date)
   }
 
   private static func validDay(_ day: String) -> Bool {
-    day.range(
-      of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#,
-      options: .regularExpression) != nil
+    DiagnosticLogArchive.isValidDay(day)
   }
 
   private static func archiveURL(for day: String) -> URL {
@@ -154,13 +185,19 @@ enum SupportDiagnostics {
   }
 
   private static func pruneArchive() {
+    let now = Date()
+    let today = dayString(now)
+    let rootPath = archiveDirectory.path
+    if lastPrunedDay == today && lastPrunedRootPath == rootPath { return }
     let cutoff = dayString(
       Calendar.current.date(
         byAdding: .day,
-        value: 1 - retentionDays, to: Date()) ?? Date())
+        value: 1 - retentionDays, to: now) ?? now)
     for day in storedDays() where day < cutoff {
       DiagnosticLogArchive.removeDay(day, root: archiveDirectory)
     }
+    lastPrunedDay = today
+    lastPrunedRootPath = rootPath
   }
 
   private static func prunePhoneArchives() {
@@ -182,9 +219,16 @@ enum SupportDiagnostics {
   }
 
   static func localTime(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    formatter.timeZone = .autoupdatingCurrent
-    return formatter.string(from: date)
+    formatterLock.lock()
+    defer { formatterLock.unlock() }
+    localISOFormatter.timeZone = .autoupdatingCurrent
+    return localISOFormatter.string(from: date)
+  }
+
+  private static func utcTime(_ date: Date) -> String {
+    formatterLock.lock()
+    defer { formatterLock.unlock() }
+    return utcISOFormatter.string(from: date)
   }
 
   static func record(_ message: String) {
@@ -194,11 +238,11 @@ enum SupportDiagnostics {
     let normalized = String(message.replacingOccurrences(of: "\n", with: " ").prefix(1024))
     var events = recentEvents()
     guard events.last?.hasSuffix(" | \(normalized)") != true else { return }
-    let formatter = ISO8601DateFormatter()
-    formatter.timeZone = .autoupdatingCurrent
-    let event = "\(formatter.string(from: Date())) | \(normalized)"
+    let event = "\(localTime(Date())) | \(normalized)"
     events.append(event)
     if events.count > 500 { events.removeFirst(events.count - 500) }
+    cachedEventsPath = eventsURL.path
+    cachedEvents = events
     try? JSONEncoder().encode(events).write(to: eventsURL, options: .atomic)
     if appendArchivedEvent(event) { pruneArchive() }
   }
@@ -262,7 +306,7 @@ enum SupportDiagnostics {
     }
     var object: [String: Any] = [
       "schema": 1,
-      "collectedAt": ISO8601DateFormatter().string(from: Date()),
+      "collectedAt": utcTime(Date()),
       "result": category,
       "saved": report?.saved ?? 0,
       "excluded": report?.skipped ?? 0,
@@ -273,7 +317,7 @@ enum SupportDiagnostics {
       "acquisitionComplete": report?.acquisitionComplete ?? false,
     ]
     if let newest = report?.newestHostAnalyticsAt {
-      object["newestHostAnalyticsAt"] = ISO8601DateFormatter().string(from: newest)
+      object["newestHostAnalyticsAt"] = utcTime(newest)
     }
     guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
     let destination = file("collection", for: device)
@@ -288,7 +332,7 @@ enum SupportDiagnostics {
     var recentEvents = Array(macLogText().split(separator: "\n").suffix(30)).map(String.init)
     var object: [String: Any] = [
       "schema": 1,
-      "generatedAt": ISO8601DateFormatter().string(from: Date()),
+      "generatedAt": utcTime(Date()),
       "platform": "macOS",
       "osVersion": ProcessInfo.processInfo.operatingSystemVersionString,
       "appVersion": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
@@ -354,8 +398,8 @@ enum SupportDiagnostics {
   }
 
   private static func expandedDay(_ compact: String) -> String? {
-    guard compact.range(of: #"^[0-9]{8}$"#, options: .regularExpression) != nil
-    else { return nil }
+    let bytes = Array(compact.utf8)
+    guard bytes.count == 8, bytes.allSatisfy({ $0 >= 48 && $0 <= 57 }) else { return nil }
     let day =
       String(compact.prefix(4)) + "-" + String(compact.dropFirst(4).prefix(2)) + "-"
       + String(compact.suffix(2))

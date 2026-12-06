@@ -41,9 +41,9 @@ struct MochiLogMacApp: App {
     Window("MochiLog Mac", id: "main") {
       WindowMemoryContent(
         manager: windowMemory,
+        model: model,
         checkForUpdates: { updaterController.checkForUpdates(nil) }
       )
-      .environmentObject(model)
       .frame(minWidth: 780, minHeight: 620)
       .onAppear {
         MacAppPreferences.applyDockVisibility()
@@ -85,7 +85,7 @@ struct MochiLogMacApp: App {
 
 private struct WindowMemoryContent: View {
   @ObservedObject var manager: WindowMemoryManager
-  @EnvironmentObject private var model: CompanionModel
+  let model: CompanionModel
   let checkForUpdates: () -> Void
   var body: some View {
     ScreenMemoryHost(manager: manager, model: model, checkForUpdates: checkForUpdates)
@@ -349,7 +349,10 @@ final class CompanionModel: ObservableObject {
     Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
       Task { @MainActor in
         guard let self else { return }
-        self.presenceClock = Date()
+        // フォアグラウンド在席情報が存在する場合のみクロックを更新し、待機中の全体再描画を避ける
+        if !self.appPresence.isEmpty {
+          self.presenceClock = Date()
+        }
         for device in self.state.devices
         where
           (self.liveBatteryViews.contains(device.physicalDeviceID)
@@ -923,7 +926,7 @@ private struct CompanionView: View {
             Link(
               MacTransferL10n.text("mt_mobile_update_link"),
               destination: URL(string: "https://apps.apple.com/app/mochilog/id6756904240")!)
-          }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
         }
       }
       GroupBox(MacTransferL10n.text("mt_guide_title")) {
@@ -963,19 +966,22 @@ private struct CompanionView: View {
               ProgressView()
             }
           }
-          Button {
-            Task { [model] in await model.collectAll(manual: true) }
-          } label: {
-            Label(MacTransferL10n.text("mt_001"), systemImage: "arrow.down.doc")
+          HStack(spacing: 10) {
+            Button {
+              Task { [model] in await model.collectAll(manual: true) }
+            } label: {
+              Label(MacTransferL10n.text("mt_001"), systemImage: "arrow.down.doc")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.isBusy || model.state.devices.isEmpty)
+            Button {
+              model.sendQueuedNow()
+            } label: {
+              Label(MacTransferL10n.text("mt_send_now"), systemImage: "paperplane")
+            }
+            .disabled(
+              model.isBusy || !model.state.devices.contains(where: { $0.confirmedAt != nil }))
           }
-          .buttonStyle(.borderedProminent)
-          .disabled(model.isBusy || model.state.devices.isEmpty)
-          Button {
-            model.sendQueuedNow()
-          } label: {
-            Label(MacTransferL10n.text("mt_send_now"), systemImage: "paperplane")
-          }
-          .disabled(model.isBusy || !model.state.devices.contains(where: { $0.confirmedAt != nil }))
           Text(MacTransferL10n.text("mt_send_hint"))
             .font(.caption).foregroundStyle(.secondary)
         }.padding(12)
@@ -1002,17 +1008,28 @@ private struct CompanionView: View {
           Text(MacTransferL10n.text("mt_nav_no_devices"))
             .foregroundStyle(.secondary)
         } else {
-          ForEach(model.state.devices) { device in
-            VStack(alignment: .leading, spacing: 12) {
-              HStack {
-                Image(systemName: "iphone.gen3").foregroundStyle(.green)
-                VStack(alignment: .leading) {
-                  Text(device.name).fontWeight(.medium)
+          ForEach(Array(model.state.devices.enumerated()), id: \.element.id) { index, device in
+            if index > 0 { Divider() }
+            VStack(alignment: .leading, spacing: 10) {
+              HStack(alignment: .top, spacing: 12) {
+                Image(systemName: device.model.hasPrefix("iPad") ? "ipad" : "iphone.gen3")
+                  .font(.system(size: 16, weight: .semibold))
+                  .foregroundStyle(.green)
+                  .frame(width: 36, height: 36)
+                  .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                  .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                  HStack(spacing: 8) {
+                    Text(device.name).fontWeight(.semibold)
+                    let presence = model.presenceState(for: device.physicalDeviceID)
+                    Label(presenceTitle(for: presence), systemImage: presenceSymbol(for: presence))
+                      .font(.caption2.weight(.medium))
+                      .foregroundStyle(presenceColor(for: presence))
+                      .padding(.horizontal, 7)
+                      .padding(.vertical, 2)
+                      .background(presenceColor(for: presence).opacity(0.12), in: Capsule())
+                  }
                   Text(device.model).font(.caption).foregroundStyle(.secondary)
-                  let presence = model.presenceState(for: device.physicalDeviceID)
-                  Label(presenceTitle(for: presence), systemImage: presenceSymbol(for: presence))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(presenceColor(for: presence))
                   if let lastRequest = model.lastAppRequestAt[device.physicalDeviceID] {
                     Text(
                       MacTransferL10n.format(
@@ -1021,7 +1038,7 @@ private struct CompanionView: View {
                           from: lastRequest,
                           dateStyle: .short, timeStyle: .short))
                     )
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                   } else {
                     Text(MacTransferL10n.text("mt_no_request"))
                       .font(.caption).foregroundStyle(.secondary)
@@ -1039,11 +1056,10 @@ private struct CompanionView: View {
                 }
                 Spacer()
                 if device.confirmedAt != nil {
-                  Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+                  Image(systemName: "checkmark.circle.fill").foregroundStyle(.green.opacity(0.85))
                     .help(MacTransferL10n.text("mt_paired"))
                 }
               }
-
             }
           }
         }
@@ -1058,14 +1074,31 @@ private struct CompanionView: View {
   private var currentBattery: some View {
     VStack(alignment: .leading, spacing: 20) {
       if model.state.devices.isEmpty {
-        Text(MacTransferL10n.text("mt_nav_no_devices")).foregroundStyle(.secondary)
-        Button(MacTransferL10n.text("mt_nav_manage_devices")) { page = .devices }
+        GroupBox {
+          VStack(alignment: .leading, spacing: 12) {
+            Label(MacTransferL10n.text("mt_nav_no_devices"), systemImage: "iphone.slash")
+              .foregroundStyle(.secondary)
+            Button(MacTransferL10n.text("mt_nav_manage_devices")) { page = .devices }
+              .buttonStyle(.borderedProminent)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12)
+        }
       }
       ForEach(model.state.devices) { device in
         VStack(alignment: .leading, spacing: 12) {
-          Label(device.name, systemImage: device.model.hasPrefix("iPad") ? "ipad" : "iphone")
-            .font(.title3.weight(.semibold))
-          Text(device.model).font(.caption).foregroundStyle(.secondary)
+          HStack(spacing: 10) {
+            Image(systemName: device.model.hasPrefix("iPad") ? "ipad" : "iphone")
+              .font(.system(size: 16, weight: .semibold))
+              .foregroundStyle(.green)
+              .frame(width: 34, height: 34)
+              .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+              .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(device.name).font(.title3.weight(.semibold))
+              Text(device.model).font(.caption).foregroundStyle(.secondary)
+            }
+          }
           LiveBatteryCard(
             snapshot: model.liveBatterySnapshots[device.physicalDeviceID],
             failed: model.liveBatteryFailures.contains(device.physicalDeviceID),
@@ -1359,8 +1392,14 @@ private struct CompanionView: View {
             }
             .disabled(model.isPairingUSB)
             if let code = model.pairingCode {
-              Text(code).font(.system(.title2, design: .monospaced).bold())
+              Text(code)
+                .font(.system(.title2, design: .monospaced).bold())
+                .monospacedDigit()
+                .tracking(2)
                 .textSelection(.enabled)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
             }
           }
           Divider()
@@ -1440,8 +1479,14 @@ private struct CompanionView: View {
             {
               HStack(alignment: .top, spacing: 20) {
                 Image(nsImage: image).interpolation(.none).resizable()
-                  .frame(width: 210, height: 210)
-                VStack(alignment: .leading, spacing: 8) {
+                  .frame(width: 200, height: 200)
+                  .padding(10)
+                  .background(.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                  .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                      .strokeBorder(.separator.opacity(0.35), lineWidth: 1)
+                  }
+                VStack(alignment: .leading, spacing: 10) {
                   Text(selected.name).font(.headline)
                   Text(MacTransferL10n.text("mt_019"))
                   Text(MacTransferL10n.text("mt_pair_code_instruction"))
@@ -1449,7 +1494,12 @@ private struct CompanionView: View {
                   if let invitation = model.pairingInvitation {
                     Text(invitation.code)
                       .font(.system(.title, design: .monospaced).weight(.bold))
+                      .monospacedDigit()
+                      .tracking(2)
                       .textSelection(.enabled)
+                      .padding(.horizontal, 12)
+                      .padding(.vertical, 6)
+                      .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                   }
                   Button(MacTransferL10n.text("mt_021")) {
                     model.showPairingQR = false
@@ -1605,7 +1655,11 @@ private struct CompanionView: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
       Color(nsColor: .controlBackgroundColor),
-      in: RoundedRectangle(cornerRadius: 22))
+      in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    .overlay {
+      RoundedRectangle(cornerRadius: 22, style: .continuous)
+        .strokeBorder(.separator.opacity(0.45), lineWidth: 1)
+    }
   }
 
   private var support: some View {
@@ -1665,6 +1719,7 @@ private struct CompanionView: View {
             .disabled(!quitOnWindowClose)
           Toggle(MacTransferL10n.text("mt_030"), isOn: $hideDock)
             .disabled(!showMenuBar)
+          Divider()
           Picker(MacTransferL10n.text("mt_close_behavior"), selection: $quitOnWindowClose) {
             Text(MacTransferL10n.text("mt_close_keep_running")).tag(false)
             Text(MacTransferL10n.text("mt_close_quit")).tag(true)
@@ -1676,6 +1731,7 @@ private struct CompanionView: View {
           Text(MacTransferL10n.text("mt_close_help"))
             .font(.caption)
             .foregroundStyle(.secondary)
+          Divider()
           Toggle(MacTransferL10n.text("ui_memory_title"), isOn: $releaseUi)
           Text(MacTransferL10n.text("ui_memory_note")).font(.caption).foregroundStyle(.secondary)
           if let preferencesError { Text(preferencesError).foregroundStyle(.red) }
@@ -1689,21 +1745,40 @@ private struct CompanionView: View {
             }
           Text(MacTransferL10n.text("update_optin_note")).font(.caption).foregroundStyle(.secondary)
           Button(MacTransferL10n.text("mt_002")) { checkForUpdates() }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
       }
     }
   }
 }
 
 private enum QRCode {
+  private static let context = CIContext()
+  private static let cacheLock = NSLock()
+  private static var cachedText: String?
+  private static var cachedImage: NSImage?
+
   static func image(for text: String) -> NSImage? {
+    cacheLock.lock()
+    if cachedText == text, let cachedImage {
+      cacheLock.unlock()
+      return cachedImage
+    }
+    cacheLock.unlock()
+
     let filter = CIFilter.qrCodeGenerator()
     filter.message = Data(text.utf8)
     filter.correctionLevel = "M"
     guard let image = filter.outputImage,
-      let cgImage = CIContext().createCGImage(image, from: image.extent)
+      let cgImage = context.createCGImage(image, from: image.extent)
     else { return nil }
-    return NSImage(cgImage: cgImage, size: NSSize(width: 210, height: 210))
+    let rendered = NSImage(cgImage: cgImage, size: NSSize(width: 210, height: 210))
+
+    cacheLock.lock()
+    cachedText = text
+    cachedImage = rendered
+    cacheLock.unlock()
+    return rendered
   }
 }
