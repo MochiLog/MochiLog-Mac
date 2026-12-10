@@ -4,31 +4,31 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>MochiLog Mac</title>
         <item>
-            <title>1.0.5</title>
-            <pubDate>Sun, 06 Dec 2026 07:55:38 +0000</pubDate>
-            <sparkle:version>43</sparkle:version>
-            <sparkle:shortVersionString>1.0.5</sparkle:shortVersionString>
+            <title>1.0.6</title>
+            <pubDate>Thu, 10 Dec 2026 08:51:49 +0000</pubDate>
+            <sparkle:version>44</sparkle:version>
+            <sparkle:shortVersionString>1.0.6</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.5
+            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.6
 
 ## 日本語
 
-・概要・端末・現在のバッテリー・電池ログ・設定・各種シートのUIデザインを洗練し、iPhone/iPadアイコンの出し分けやQRコードの視認性、検索・空状態表示を改善しました。
-・暗号化転送、診断ログの読み込み・フィルタリング、電池ログ一覧やライセンス表示の非同期化など、内部処理を最適化してメモリ使用量と応答性を改善しました。
+・修正版のMochiLog（iOS/iPadOS）と接続した際、保管庫に残っている過去の解析ログを端末ごとに1回だけ自動で再送キューへ投入する仕組みを追加しました。両方をアップデートしておくだけで、欠落していた初使用日（DOFU）の復元や、過去分キャッシュが誤った日付で保存されていた記録の自動修復が手間なく完了します。
+・手動での再送や繰り返し再送を行っても安全に処理されるよう、転送ハンドシェイクと自動休止の判定を強化しました。
 
 既存のペアリングと保存済みログを引き継ぎます。対応環境はmacOS 27以降です。
 
 ## English
 
-• Refined the UI across Overview, Devices, Live Battery, Battery Logs, Settings, and sheets, including distinct iPhone/iPad icons, clearer pairing QR display, and improved search and empty states.
-• Optimized encrypted transfer, single-pass diagnostic log inspection, and asynchronous loading for battery logs and licenses to improve memory usage and responsiveness.
+• Added automatic one-time requeueing of archived analytics logs per device when connecting with an updated MochiLog mobile app, so missing first-use dates (DOFU) and earlier stale-cache date mismatches are repaired automatically without manual steps.
+• Hardened transfer capability handshakes and daily pause gating so both automatic and repeated manual resends remain idempotent and safe.
 
 Existing pairings and stored logs are preserved. Requires macOS 27 or later.
 ]]></description>
-            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.5/MochiLog-Mac.dmg" length="122992173" type="application/octet-stream" sparkle:edSignature="8LbDhg+MIgzgp7bnRy4tS5TL3rqn66a3/tCMWEX/+dZiepahFvisYxGPFHMde8imgI/2z8zh3wB62L249amUAg=="></enclosure>
+            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.6/MochiLog-Mac.dmg" length="124450188" type="application/octet-stream" sparkle:edSignature="8nHpUueB+fIEkRyaj6NO4zmO9q4qvcEEFb/x0f9nsTsUs5rJFVA9EpwBmyP13Erg9s5kxOmtysjcwy3ycw81BA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 9irTfWu076RIDAKDK+J3WkL2RxU8tSwtxWcJ2Ku3USs04efSVE1ZJLk76xkCjwF7Z9o3Hgwp1cHTE3eroOGgAA==
-length: 2196
+edSignature: mLcACBZbnusFUVslooGu2jOFqg/vSoA+ki8upjFeGehX4ZcvJw4U76IsYQZuWn+6Yx2WtnJgDcpbVhq4Vio8Cg==
+length: 2360
 -->
