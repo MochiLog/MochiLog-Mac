@@ -4,31 +4,31 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>MochiLog Mac</title>
         <item>
-            <title>1.0.6</title>
-            <pubDate>Thu, 10 Dec 2026 08:51:49 +0000</pubDate>
-            <sparkle:version>44</sparkle:version>
-            <sparkle:shortVersionString>1.0.6</sparkle:shortVersionString>
+            <title>1.0.7</title>
+            <pubDate>Thu, 10 Dec 2026 10:53:31 +0000</pubDate>
+            <sparkle:version>45</sparkle:version>
+            <sparkle:shortVersionString>1.0.7</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.6
+            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.7
 
 ## 日本語
 
-・修正版のMochiLog（iOS/iPadOS）と接続した際、保管庫に残っている過去の解析ログを端末ごとに1回だけ自動で再送キューへ投入する仕組みを追加しました。両方をアップデートしておくだけで、欠落していた初使用日（DOFU）の復元や、過去分キャッシュが誤った日付で保存されていた記録の自動修復が手間なく完了します。
-・手動での再送や繰り返し再送を行っても安全に処理されるよう、転送ハンドシェイクと自動休止の判定を強化しました。
+・自動修復のためのアーカイブ再送時、残り件数と自動修復モードをiPhone/iPadアプリへ通知するようにしました。モバイル側でリアルタイムの進捗バーと「完了するまでアプリを閉じないでください」という案内を正確に表示できます。
+・既存のMochiLogアプリ（旧バージョン含む）との後方互換性を維持しています。
 
 既存のペアリングと保存済みログを引き継ぎます。対応環境はmacOS 27以降です。
 
 ## English
 
-• Added automatic one-time requeueing of archived analytics logs per device when connecting with an updated MochiLog mobile app, so missing first-use dates (DOFU) and earlier stale-cache date mismatches are repaired automatically without manual steps.
-• Hardened transfer capability handshakes and daily pause gating so both automatic and repeated manual resends remain idempotent and safe.
+• Added remaining queue count and automatic repair mode metadata to file offers during automatic archive repair transfers so the MochiLog mobile app can display an exact progress bar and a keep-app-open notice.
+• Fully backward compatible with existing MochiLog mobile app versions.
 
 Existing pairings and stored logs are preserved. Requires macOS 27 or later.
 ]]></description>
-            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.6/MochiLog-Mac.dmg" length="124450188" type="application/octet-stream" sparkle:edSignature="8nHpUueB+fIEkRyaj6NO4zmO9q4qvcEEFb/x0f9nsTsUs5rJFVA9EpwBmyP13Erg9s5kxOmtysjcwy3ycw81BA=="></enclosure>
+            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.7/MochiLog-Mac.dmg" length="123905127" type="application/octet-stream" sparkle:edSignature="61Y4Qk4XKRxWVqE3zX3yQP2EAMyTYjtL4xmmFG/iztmTMj+TYIIeQB6v2Vc454yyC0YY1zr7ipoExbSPXbNJBQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: mLcACBZbnusFUVslooGu2jOFqg/vSoA+ki8upjFeGehX4ZcvJw4U76IsYQZuWn+6Yx2WtnJgDcpbVhq4Vio8Cg==
-length: 2360
+edSignature: ZONWkz8Lb/9ykXapT+oWsfkD55RHb2q1TV4k1lRfOyFsXE0j68zpMLONawVCMKiHLu3aDX3HsCm3YNYtO9UVAg==
+length: 2077
 -->
