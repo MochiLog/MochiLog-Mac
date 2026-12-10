@@ -1148,7 +1148,9 @@ final class TransferServer: @unchecked Sendable {
         }
         let bytes = try Data(contentsOf: offered, options: .mappedIfSafe)
         let actual = RawBatteryField.sha256Hex(bytes)
-        let forced = FileManager.default.fileExists(atPath: offered.path + ".force-resend")
+        let forced =
+          !token.hasPrefix("Shared::")
+          && FileManager.default.fileExists(atPath: offered.path + ".force-resend")
         if actual == digest && decision == "have" && !forced {
           if token.hasPrefix("Shared::") {
             try cloudSharing.acknowledge(token, file: offered, recipient: device.physicalDeviceID)
@@ -1191,7 +1193,8 @@ final class TransferServer: @unchecked Sendable {
       if offerEnabled, let next {
         guard content.count <= 64 * 1024 * 1024 else { return nil }
         let digest = RawBatteryField.sha256Hex(content)
-        let forced = FileManager.default.fileExists(atPath: next.path + ".force-resend")
+        let forced =
+          own != nil && FileManager.default.fileExists(atPath: next.path + ".force-resend")
         let isAutoRepair =
           own != nil && FileManager.default.fileExists(atPath: next.path + ".auto-repair")
         let remainingCount = own != nil ? ownPending.count : 1

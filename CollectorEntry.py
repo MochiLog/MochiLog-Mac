@@ -38,7 +38,9 @@ if __name__ == "__main__":
                     for key, value in pmd3_main.CLI_GROUPS.items()
                     if key in allowed_groups
                 }
-            pmd3_main.main()
+            exit_code = pmd3_main.main()
+            if isinstance(exit_code, int) and exit_code != 0:
+                raise SystemExit(int(exit_code))
     except SystemExit as error:
         if error.code is None:
             code = 0

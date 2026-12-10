@@ -2080,6 +2080,24 @@ struct TransferProtocolTests {
       for: repairDevice, version: "1")
     try check(secondRepairCount == 0, "2回目以降は完了マーカーにより再投入されないこと")
 
+    // H12回帰テスト: archiveAcknowledged が Watch/<file>・Host/<source>/<file>・フラット<file> をすべて受理すること
+    let repairQueueRoot = try Collector.directory(for: repairDevice)
+    let legacyQueuePaths = [
+      "Watch/Analytics-2026-12-04-090004.ips.ca.synced",
+      "Host/ProxiedDevice-abcdef01/Analytics-2026-12-05-090005.ips.ca.synced",
+      "Analytics-2026-12-06-090006.ips.ca.synced",
+    ]
+    for rel in legacyQueuePaths {
+      let target = repairQueueRoot.appendingPathComponent(rel)
+      try FileManager.default.createDirectory(
+        at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data("queued-log".utf8).write(to: target, options: .atomic)
+      try BatteryLogStorage.archiveAcknowledged(target, device: repairDevice)
+      try check(
+        !FileManager.default.fileExists(atPath: target.path),
+        "正当なキュー階層 \(rel) が archiveAcknowledged 後にクリーンに処理されること")
+    }
+
     print(
       "PASS: authenticated transfer, replay rejection, host/Watch separation, acknowledgements, diagnostics, and repeat pull"
     )

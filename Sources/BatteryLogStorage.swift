@@ -109,15 +109,19 @@ enum BatteryLogStorage {
     }
     let relative = String(source.path.dropFirst(queue.path.count + 1))
     let parts = relative.split(separator: "/").map(String.init)
-    guard (parts.count == 2 && parts[0] == "Host") || (parts.count == 3 && parts[0] == "Watch"),
+    guard
+      parts.count == 1
+        || ((parts.count == 2 || parts.count == 3) && ["Host", "Watch"].contains(parts[0])),
       let name = parts.last, name.hasPrefix("Analytics-"), name.count >= 20
     else {
       throw CollectorError.failed("Invalid battery log queue path")
     }
+    let kind = parts.count == 1 ? "Host" : parts[0]
+    let sourceName = parts.count == 3 ? parts[1] : nil
     try recordReceipt(
       VerifiedBatteryReceipt(
-        kind: parts[0],
-        source: parts.count == 3 ? parts[1] : nil,
+        kind: kind,
+        source: sourceName,
         day: String(name.dropFirst("Analytics-".count).prefix(10))), for: device)
     guard retainsAfterDelivery else {
       try FileManager.default.removeItem(at: file)
