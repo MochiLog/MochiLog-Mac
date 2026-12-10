@@ -101,6 +101,7 @@ enum BatteryLogStorage {
 
   static func archiveAcknowledged(_ file: URL, device: PairedDevice) throws {
     let resendMarker = URL(fileURLWithPath: file.path + ".force-resend")
+    let autoRepairMarker = URL(fileURLWithPath: file.path + ".auto-repair")
     let queue = try Collector.directory(for: device).standardizedFileURL
     let source = file.standardizedFileURL
     guard source.path.hasPrefix(queue.path + "/") else {
@@ -121,6 +122,7 @@ enum BatteryLogStorage {
     guard retainsAfterDelivery else {
       try FileManager.default.removeItem(at: file)
       try? FileManager.default.removeItem(at: resendMarker)
+      try? FileManager.default.removeItem(at: autoRepairMarker)
       return
     }
     let destination = archiveRoot.appendingPathComponent(device.physicalDeviceID.uuidString)
@@ -137,6 +139,7 @@ enum BatteryLogStorage {
         ofItemAtPath: destination.path)
     }
     try? FileManager.default.removeItem(at: resendMarker)
+    try? FileManager.default.removeItem(at: autoRepairMarker)
     try prune()
   }
 
@@ -360,6 +363,11 @@ enum BatteryLogStorage {
       let forceMarker = URL(fileURLWithPath: destination.path + ".force-resend")
       if !FileManager.default.fileExists(atPath: forceMarker.path) {
         try Data().write(to: forceMarker, options: .atomic)
+      }
+      // スマホ側で自動修復の進捗バナーを表示できるよう、自動修復由来マーカーを付与する
+      let autoRepairMarker = URL(fileURLWithPath: destination.path + ".auto-repair")
+      if !FileManager.default.fileExists(atPath: autoRepairMarker.path) {
+        try Data().write(to: autoRepairMarker, options: .atomic)
       }
       queued += 1
     }

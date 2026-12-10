@@ -1177,7 +1177,8 @@ final class TransferServer: @unchecked Sendable {
           "\(device.name): preflight decision rejected for \(CloudSharedLogToken.debugLabel(token)); authentication, token, or queue file invalid"
         )
       }
-      let own = try Collector.pending(for: device).first
+      let ownPending = try Collector.pending(for: device)
+      let own = ownPending.first
       let shared =
         own == nil && secure && request.cloudSharingVersion == "1"
           && request.logSourceIdentityVersion == "1" && offerEnabled
@@ -1191,18 +1192,26 @@ final class TransferServer: @unchecked Sendable {
         guard content.count <= 64 * 1024 * 1024 else { return nil }
         let digest = RawBatteryField.sha256Hex(content)
         let forced = FileManager.default.fileExists(atPath: next.path + ".force-resend")
+        let isAutoRepair =
+          own != nil && FileManager.default.fileExists(atPath: next.path + ".auto-repair")
+        let remainingCount = own != nil ? ownPending.count : 1
         SupportDiagnostics.record(
-          "\(device.name): preflight offer \(CloudSharedLogToken.debugLabel(name)); SHA-256 \(digest.prefix(12)); bytes=\(content.count); forced=\(forced)"
+          "\(device.name): preflight offer \(CloudSharedLogToken.debugLabel(name)); SHA-256 \(digest.prefix(12)); bytes=\(content.count); forced=\(forced); remaining=\(remainingCount); repair=\(isAutoRepair)"
         )
         let sourceID = CloudSharedLogToken.parse(name)?.origin ?? device.physicalDeviceID
         let sourceModel = state.devices.first { $0.physicalDeviceID == sourceID }?.model ?? ""
         SupportDiagnostics.record(
           "Import identity offer: source=\(sourceID.uuidString), recipient=\(device.physicalDeviceID.uuidString), model=\(sourceModel)"
         )
-        let control = try JSONSerialization.data(withJSONObject: [
+        var offerPayload: [String: String] = [
           "type": "file-offer", "token": name, "sha256": digest,
           "sourceModel": sourceModel, "force": forced ? "true" : "false",
-        ])
+          "queueRemaining": String(remainingCount),
+        ]
+        if isAutoRepair {
+          offerPayload["repairMode"] = "true"
+        }
+        let control = try JSONSerialization.data(withJSONObject: offerPayload)
         return try encryptedLogResponse(control, name: "", request: request, device: device)
       }
       guard content.count <= 64 * 1024 * 1024,

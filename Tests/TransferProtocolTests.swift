@@ -2073,8 +2073,9 @@ struct TransferProtocolTests {
       .appendingPathComponent("Analytics-2026-12-03-090003.ips.ca.synced")
     try check(
       FileManager.default.fileExists(atPath: queuedRepairFile.path)
-        && FileManager.default.fileExists(atPath: queuedRepairFile.path + ".force-resend"),
-      "キュー先ファイルと.force-resendマーカーが両方作成されていること")
+        && FileManager.default.fileExists(atPath: queuedRepairFile.path + ".force-resend")
+        && FileManager.default.fileExists(atPath: queuedRepairFile.path + ".auto-repair"),
+      "キュー先ファイルと.force-resend/.auto-repairマーカーが作成されていること")
     let secondRepairCount = try BatteryLogStorage.requeueArchiveForRepairIfNeeded(
       for: repairDevice, version: "1")
     try check(secondRepairCount == 0, "2回目以降は完了マーカーにより再投入されないこと")
