@@ -28,6 +28,7 @@ private struct PullRequest: Decodable {
   let localDiagnosticsPairing: String?
   let cloudSharingVersion: String?
   let logSourceIdentityVersion: String?
+  let reimportRepairVersion: String?
   let cloudSharingScope: String?
   let cloudSharingOnly: String?
   let offerVersion: String?
@@ -1017,6 +1018,7 @@ final class TransferServer: @unchecked Sendable {
         onPairingCompleted?()
         let control = try JSONSerialization.data(withJSONObject: [
           "type": "daily-resume-ack", "cloudSharingVersion": "1",
+          "reimportRepairVersion": "1",
         ])
         let context = Data(
           "v2|response|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
@@ -1034,7 +1036,16 @@ final class TransferServer: @unchecked Sendable {
         return nil
       }
     }
+    if secure && request.reimportRepairVersion == "1" {
+      if let queued = try? BatteryLogStorage.requeueArchiveForRepairIfNeeded(
+        for: device, version: "1"), queued > 0
+      {
+        SupportDiagnostics.record(
+          "\(device.name): queued \(queued) archived log(s) for automatic reimport repair")
+      }
+    }
     if let untilText = request.dailyPauseUntil,
+      ((try? Collector.pending(for: device).isEmpty) ?? true),
       let untilSeconds = TimeInterval(untilText),
       untilSeconds > now.timeIntervalSince1970,
       untilSeconds <= now.addingTimeInterval(26 * 60 * 60).timeIntervalSince1970,
@@ -1059,6 +1070,7 @@ final class TransferServer: @unchecked Sendable {
         onPairingCompleted?()
         let control = try JSONSerialization.data(withJSONObject: [
           "type": "daily-pause-ack", "until": untilText, "cloudSharingVersion": "1",
+          "reimportRepairVersion": "1",
         ])
         let context = Data(
           "v2|response|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
@@ -1237,6 +1249,7 @@ final class TransferServer: @unchecked Sendable {
       return content
     }
     json["cloudSharingVersion"] = "1"
+    json["reimportRepairVersion"] = "1"
     return (try? JSONSerialization.data(withJSONObject: json)) ?? content
   }
 

@@ -323,6 +323,57 @@ enum BatteryLogStorage {
     return copied
   }
 
+  /// 修復再送（アーカイブ自動再送）の完了マーカーファイルURL
+  private static func repairMarkerURL(for device: PairedDevice, version: String) -> URL {
+    Collector.root.appendingPathComponent(
+      "archive-repair-v\(version)-\(device.physicalDeviceID.uuidString).json")
+  }
+
+  /// 修復対応版モバイルアプリとの初回接続時に、保管庫の過去ログを1回だけ強制再送キューへ投入する
+  /// 完了マーカーが既にある場合は再投入せず、何度接続されても安全に冪等動作する
+  @discardableResult
+  static func requeueArchiveForRepairIfNeeded(
+    for device: PairedDevice,
+    version: String = "1"
+  ) throws -> Int {
+    let marker = repairMarkerURL(for: device, version: version)
+    guard !FileManager.default.fileExists(atPath: marker.path) else { return 0 }
+
+    let archivedDir = archiveRoot.appendingPathComponent(device.physicalDeviceID.uuidString)
+    let archivedLogs = scan(
+      archivedDir, deviceID: device.physicalDeviceID, deviceName: device.name, pending: false)
+    let archivePath = archivedDir.standardizedFileURL.path
+    let queueRoot = try Collector.directory(for: device)
+    var queued = 0
+
+    for item in archivedLogs {
+      let filePath = item.url.standardizedFileURL.path
+      guard filePath.hasPrefix(archivePath + "/") else { continue }
+      let relative = String(filePath.dropFirst(archivePath.count + 1))
+      let destination = queueRoot.appendingPathComponent(relative)
+      try FileManager.default.createDirectory(
+        at: destination.deletingLastPathComponent(),
+        withIntermediateDirectories: true)
+      if !FileManager.default.fileExists(atPath: destination.path) {
+        try FileManager.default.copyItem(at: item.url, to: destination)
+      }
+      let forceMarker = URL(fileURLWithPath: destination.path + ".force-resend")
+      if !FileManager.default.fileExists(atPath: forceMarker.path) {
+        try Data().write(to: forceMarker, options: .atomic)
+      }
+      queued += 1
+    }
+
+    let payload = try JSONSerialization.data(withJSONObject: [
+      "version": version,
+      "requeued": queued,
+      "completedAt": ISO8601DateFormatter().string(from: Date()),
+    ])
+    try payload.write(to: marker, options: .atomic)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
+    return queued
+  }
+
   static func export(_ items: [StoredBatteryLog], to directory: URL) throws {
     for item in items {
       let subfolder = directory.appendingPathComponent(item.deviceID.uuidString)

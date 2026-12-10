@@ -2049,6 +2049,36 @@ struct TransferProtocolTests {
       print(
         "PASS: direct RSD real device collection saved \(report.saved), skipped \(report.skipped)")
     }
+    print("Checking automatic one-time archive repair requeue and idempotency")
+    let repairDevice = PairedDevice(
+      udid: "repair-archive-device",
+      name: "Repair Test iPhone",
+      model: "iPhone18,3",
+      physicalDeviceID: UUID(),
+      secret: Data(repeating: 0x42, count: 32)
+    )
+    let repairArchiveHostDir = BatteryLogStorage.archiveRoot
+      .appendingPathComponent(repairDevice.physicalDeviceID.uuidString)
+      .appendingPathComponent("Host")
+    try FileManager.default.createDirectory(
+      at: repairArchiveHostDir, withIntermediateDirectories: true)
+    let sampleArchiveFile = repairArchiveHostDir.appendingPathComponent(
+      "Analytics-2026-12-03-090003.ips.ca.synced")
+    try Data("sample-analytics".utf8).write(to: sampleArchiveFile, options: .atomic)
+    let firstRepairCount = try BatteryLogStorage.requeueArchiveForRepairIfNeeded(
+      for: repairDevice, version: "1")
+    try check(firstRepairCount == 1, "初回はアーカイブ内の1件が自動再送キューへ積まれること")
+    let queuedRepairFile = try Collector.directory(for: repairDevice)
+      .appendingPathComponent("Host")
+      .appendingPathComponent("Analytics-2026-12-03-090003.ips.ca.synced")
+    try check(
+      FileManager.default.fileExists(atPath: queuedRepairFile.path)
+        && FileManager.default.fileExists(atPath: queuedRepairFile.path + ".force-resend"),
+      "キュー先ファイルと.force-resendマーカーが両方作成されていること")
+    let secondRepairCount = try BatteryLogStorage.requeueArchiveForRepairIfNeeded(
+      for: repairDevice, version: "1")
+    try check(secondRepairCount == 0, "2回目以降は完了マーカーにより再投入されないこと")
+
     print(
       "PASS: authenticated transfer, replay rejection, host/Watch separation, acknowledgements, diagnostics, and repeat pull"
     )
