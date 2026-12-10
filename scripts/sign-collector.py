@@ -2,6 +2,8 @@
 """Sign every bundled Mach-O leaf before sealing the helper and outer app."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,11 +20,36 @@ MAGIC = {
 }
 
 
+def sign_one(path: Path, identity: str, entitlements: str | None) -> Path:
+    """単一の Mach-O バイナリを hardened runtime + タイムスタンプ付きで署名し、厳密検証する。"""
+    command = [
+        "/usr/bin/codesign",
+        "--force",
+        "--options",
+        "runtime",
+        "--timestamp",
+        "--sign",
+        identity,
+    ]
+    if entitlements is not None:
+        command += ["--entitlements", entitlements]
+    subprocess.run([*command, str(path)], check=True, timeout=120)
+    subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--strict", str(path)], check=True, timeout=30
+    )
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--identity", required=True)
     parser.add_argument("--entitlements", required=True)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=int(os.environ.get("MOCHILOG_SIGN_WORKERS", "4")),
+    )
     args = parser.parse_args()
     directory = args.directory.resolve()
     helper = directory / "mochilog-collector"
@@ -36,27 +63,28 @@ def main():
                     binaries.append(path)
     if helper not in binaries:
         raise SystemExit("Collector is not a Mach-O executable.")
-    binaries.remove(helper)
-    binaries.append(helper)
-    for index, path in enumerate(binaries, 1):
-        print(
-            f"Signing collector {index}/{len(binaries)}: {path.relative_to(directory)}", flush=True
-        )
-        command = [
-            "/usr/bin/codesign",
-            "--force",
-            "--options",
-            "runtime",
-            "--timestamp",
-            "--sign",
-            args.identity,
-        ]
-        if path == helper:
-            command += ["--entitlements", args.entitlements]
-        subprocess.run([*command, str(path)], check=True, timeout=120)
-        subprocess.run(
-            ["/usr/bin/codesign", "--verify", "--strict", str(path)], check=True, timeout=30
-        )
+    leaves = [path for path in binaries if path != helper]
+    total = len(leaves) + 1
+    workers = max(1, min(args.workers, 6))
+
+    # 互いに独立した葉っぱバイナリ（.dylib / .so）を並列署名して TSA 待ち時間を短縮する
+    if leaves:
+        completed = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(sign_one, path, args.identity, None): path for path in leaves
+            }
+            for future in as_completed(futures):
+                signed = future.result()
+                completed += 1
+                print(
+                    f"Signing collector {completed}/{total}: {signed.relative_to(directory)}",
+                    flush=True,
+                )
+
+    # 全依存ライブラリ署名完了後にメイン実行ファイル本体を entitlements 付きで署名する
+    sign_one(helper, args.identity, args.entitlements)
+    print(f"Signing collector {total}/{total}: {helper.relative_to(directory)}", flush=True)
 
 
 if __name__ == "__main__":

@@ -24,25 +24,73 @@ jobs:
       MOCHILOG_COLLECTOR_COLD_BUILD: ${{ inputs.cold_compile && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - name: Restore compiled collector distribution cache
+        id: collector-dist-cache
         if: ${{ !inputs.cold_compile }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            Build/Collector
+            Build/CollectorLicenses
+            Build/collector-build-metrics.json
+            Build/collector-build.log
+            Build/Nuitka/compilation-report.xml
+          key: collector-dist-v1-${{ runner.os }}-${{ runner.arch }}-py313-homebrew-${{ hashFiles('requirements-build.txt', '*.py', 'scripts/build-collector.sh', 'scripts/compile-collector.py', 'scripts/collector.nuitka-package.config.yml', 'scripts/bundle-python-licenses.py', 'Resources/PythonLicenses/**') }}
+      - name: Restore Nuitka intermediate compiler cache
+        uses: actions/cache@v4
+        if: ${{ !inputs.cold_compile && steps.collector-dist-cache.outputs.cache-hit != 'true' }}
         with:
           path: Build/CompilerCache
           key: collector-${{ runner.os }}-${{ runner.arch }}-py313-homebrew-${{ hashFiles('requirements-build.txt', '*.py', 'scripts/compile-collector.py', 'scripts/collector.nuitka-package.config.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             collector-${{ runner.os }}-${{ runner.arch }}-py313-homebrew-${{ hashFiles('requirements-build.txt', '*.py', 'scripts/compile-collector.py', 'scripts/collector.nuitka-package.config.yml') }}-
             collector-${{ runner.os }}-${{ runner.arch }}-py313-homebrew-
+      - name: Restore SwiftPM packages cache
+        uses: actions/cache@v4
+        with:
+          path: Build/SourcePackages
+          key: mac-spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            mac-spm-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Install build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          brew install xcodegen python@3.13
+          missing=()
+          command -v xcodegen >/dev/null 2>&1 || missing+=(xcodegen)
+          test -x "$(brew --prefix python@3.13 2>/dev/null)/bin/python3.13" || missing+=(python@3.13)
+          if [[ "${#missing[@]}" -gt 0 ]]; then
+            brew install "${missing[@]}"
+          fi
           fastlane --version
       - name: Select compiler parallelism from runner resources
         run: '"$(brew --prefix python@3.13)/bin/python3.13" scripts/compiler-resources.py --github-env'
-      - name: Verify native protocol and Python transport
+      - name: Verify native protocol and Python transport (parallel)
         run: |
-          "$(brew --prefix python@3.13)/bin/python3.13" -m unittest discover -s Tests -p 'test_*.py'
-          bash scripts/test-transfer-protocol.sh
-          bash scripts/test-sparkle-release.sh
+          set -euo pipefail
+          py_bin="$(brew --prefix python@3.13)/bin/python3.13"
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+          "$py_bin" -m unittest discover -s Tests -p 'test_*.py' >"$log_dir/py.log" 2>&1 &
+          pid_py=$!
+          bash scripts/test-transfer-protocol.sh >"$log_dir/proto.log" 2>&1 &
+          pid_proto=$!
+          bash scripts/test-sparkle-release.sh >"$log_dir/sparkle.log" 2>&1 &
+          pid_sparkle=$!
+          failed=0
+          for entry in "python-transport:$pid_py:py.log" "transfer-protocol:$pid_proto:proto.log" "sparkle-release:$pid_sparkle:sparkle.log"; do
+            IFS=: read -r label pid file <<< "$entry"
+            if wait "$pid"; then
+              echo "=== PASS: $label ==="
+              cat "$log_dir/$file"
+            else
+              echo "=== FAIL: $label ===" >&2
+              cat "$log_dir/$file" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Import Developer ID certificate
         env:
           CERTIFICATE_P12_BASE64: ${{ secrets.MOCHILOG_CERTIFICATE_P12_BASE64 }}
@@ -65,6 +113,7 @@ jobs:
           MOCHILOG_NOTARY_KEY_BASE64: ${{ secrets.MOCHILOG_NOTARY_KEY_BASE64 }}
           MOCHILOG_NOTARY_KEY_ID: ${{ secrets.MOCHILOG_NOTARY_KEY_ID }}
           MOCHILOG_NOTARY_ISSUER_ID: ${{ secrets.MOCHILOG_NOTARY_ISSUER_ID }}
+          MOCHILOG_COLLECTOR_CACHE_HIT: ${{ steps.collector-dist-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
           test -n "$MOCHILOG_NOTARY_KEY_BASE64"
