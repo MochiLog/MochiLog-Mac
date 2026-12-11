@@ -418,10 +418,12 @@ extension Collector {
         forResource: "mochilog-collector", withExtension: nil,
         subdirectory: "Collector")
     else { throw CollectorError.helperMissing }
+    // 手動指定IPを最優先し、次に直近の認証済み Tailscale peerAddress（外出先対応）、
+    // 最後にキャッシュ済み診断ルート候補をフォールバックとして渡す
     let arguments =
       ["battery-snapshot", "--udid", device.udid]
       + (device.manualAddress.map { ["--host", $0] }
-        ?? (DiagnosticRoutes.candidates(for: device).first?.address ?? peerAddress)
+        ?? (peerAddress ?? DiagnosticRoutes.candidates(for: device).first?.address)
         .map { ["--fallback-host", $0] } ?? [])
     let result: GuardedProcess.Result
     do {

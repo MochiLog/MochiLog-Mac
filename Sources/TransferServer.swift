@@ -63,6 +63,7 @@ private struct PreparedResponse {
 struct PairingInvitation {
   let sessionID: UUID
   let hostID: UUID
+  let udid: String
   let physicalDeviceID: UUID
   let existingPhysicalDeviceID: UUID?
   let model: String
@@ -119,9 +120,17 @@ final class TransferServer: @unchecked Sendable {
   private var tailnetReadSource: DispatchSourceRead?
   private var tailnetAddress: String?
   private var activeTailnetClients = 0
-  private var liveBatteryPeerAddresses: [UUID: String] = [:]
+  private var listenerRestartAttempts = 0
+  private var listenerRestartWorkItem: DispatchWorkItem?
+  private var liveBatteryPeerAddresses: [UUID: (address: String, at: Date)] = [:]
+  private static let liveBatteryPeerTTL: TimeInterval = 10 * 60
   func liveBatteryPeerAddress(for id: UUID) -> String? {
-    queue.sync { liveBatteryPeerAddresses[id] }
+    queue.sync {
+      guard let entry = liveBatteryPeerAddresses[id],
+        Date().timeIntervalSince(entry.at) <= Self.liveBatteryPeerTTL
+      else { return nil }
+      return entry.address
+    }
   }
   private var state: CompanionState
   private var replayState: ReplayState?
@@ -171,6 +180,20 @@ final class TransferServer: @unchecked Sendable {
 
   func update(state: CompanionState) { queue.async { self.state = state } }
 
+  /// 手動IP設定をサーバー管理下の最新 state に原子的に反映・保存して返す
+  func setManualAddress(_ address: String?, forUDID udid: String) throws -> CompanionState {
+    try queue.sync {
+      guard let index = state.devices.firstIndex(where: { $0.udid == udid }) else {
+        return state
+      }
+      var updated = state
+      updated.devices[index].manualAddress = address
+      try Collector.saveState(updated)
+      state = updated
+      return updated
+    }
+  }
+
   func revoke(_ physicalDeviceID: UUID) throws {
     try queue.sync {
       guard
@@ -181,10 +204,20 @@ final class TransferServer: @unchecked Sendable {
       var updated = state
       let device = updated.devices.remove(at: index)
       updated.revokedDevices.removeAll { $0.physicalDeviceID == physicalDeviceID }
-      updated.revokedDevices.append(device)
+      // Keychain 鍵が欠損した端末は解除通知を送れないため revokedDevices へ移さず破棄する
+      if device.secret.count == 32 {
+        updated.revokedDevices.append(device)
+      }
       try Collector.saveState(updated)
       state = updated
       onPairingRevoked?()
+    }
+  }
+
+  /// 表示中のペアリングセッションを即座に無効化する
+  func cancelPairing() {
+    queue.sync {
+      pairingSession = nil
     }
   }
 
@@ -199,7 +232,7 @@ final class TransferServer: @unchecked Sendable {
         pathMonitor?.currentPath.availableInterfaces.filter { $0.type == .wifi }.map(\.name) ?? [])
       let routes = Self.localIPv4Addresses(wifiInterfaces: wifiInterfaces)
       let invitation = PairingInvitation(
-        sessionID: UUID(), hostID: state.hostID,
+        sessionID: UUID(), hostID: state.hostID, udid: selected.udid,
         physicalDeviceID: existing?.physicalDeviceID ?? UUID(),
         existingPhysicalDeviceID: existing?.physicalDeviceID, model: selected.model,
         publicKey: privateKey.publicKey.rawRepresentation,
@@ -229,34 +262,7 @@ final class TransferServer: @unchecked Sendable {
   var activeTailnetAddress: String? { queue.sync { tailnetAddress } }
 
   func start() throws {
-    let listener = try NWListener(using: .tcp, on: Self.servicePort)
-    listener.service = NWListener.Service(
-      name: state.hostID.uuidString,
-      type: "_mochilog._tcp")
-    listener.newConnectionHandler = { [weak self] connection in
-      self?.handle(connection)
-    }
-    listener.stateUpdateHandler = { [weak self] status in
-      NetworkAccessDiagnostics.shared.record(
-        component: "pc-listener",
-        state: String(describing: status).components(separatedBy: "(").first ?? "unknown")
-      switch status {
-      case .ready:
-        SupportDiagnostics.record("PC pairing: listener ready")
-        self?.publishReachableAddresses()
-        self?.onStatus?(MacTransferL10n.text("mt_m_15"))
-      case .failed(let error):
-        let problem = error as NSError
-        SupportDiagnostics.record(
-          "PC pairing: listener failed; domain=\(problem.domain), code=\(problem.code)")
-        let failure = PCConnectionFailure.classify(error, phase: "listener")
-        SupportDiagnostics.record("PC connection failure: " + failure.diagnosticDescription)
-        self?.onStatus?(MacTransferL10n.text(failure.messageKey))
-      default: break
-      }
-    }
-    self.listener = listener
-    listener.start(queue: queue)
+    try startListenerLocked()
     let monitor = NWPathMonitor()
     monitor.pathUpdateHandler = { [weak self] path in
       NetworkAccessDiagnostics.shared.recordPath(path, component: "pc-path")
@@ -264,6 +270,90 @@ final class TransferServer: @unchecked Sendable {
     }
     pathMonitor = monitor
     monitor.start(queue: queue)
+  }
+
+  /// NWListener を生成・開始する（初回起動・障害自動復旧・スリープ復帰共通）
+  private func startListenerLocked() throws {
+    listenerRestartWorkItem?.cancel()
+    listenerRestartWorkItem = nil
+    listener?.stateUpdateHandler = nil
+    listener?.newConnectionHandler = nil
+    listener?.cancel()
+
+    let newListener = try NWListener(using: .tcp, on: Self.servicePort)
+    newListener.service = NWListener.Service(
+      name: state.hostID.uuidString,
+      type: "_mochilog._tcp")
+    newListener.newConnectionHandler = { [weak self] connection in
+      self?.handle(connection)
+    }
+    newListener.stateUpdateHandler = { [weak self, weak newListener] status in
+      guard let self, let current = newListener, self.listener === current else { return }
+      NetworkAccessDiagnostics.shared.record(
+        component: "pc-listener",
+        state: String(describing: status).components(separatedBy: "(").first ?? "unknown")
+      switch status {
+      case .ready:
+        self.listenerRestartAttempts = 0
+        SupportDiagnostics.record("PC pairing: listener ready")
+        self.publishReachableAddresses()
+        self.onStatus?(MacTransferL10n.text("mt_m_15"))
+      case .failed(let error):
+        let problem = error as NSError
+        SupportDiagnostics.record(
+          "PC pairing: listener failed; domain=\(problem.domain), code=\(problem.code)")
+        let failure = PCConnectionFailure.classify(error, phase: "listener")
+        SupportDiagnostics.record("PC connection failure: " + failure.diagnosticDescription)
+        self.onStatus?(MacTransferL10n.text(failure.messageKey))
+        self.scheduleListenerRestartLocked()
+      default: break
+      }
+    }
+    self.listener = newListener
+    newListener.start(queue: queue)
+  }
+
+  /// NWListener が .failed になった際に指数バックオフで自動再起動する
+  private func scheduleListenerRestartLocked() {
+    listenerRestartWorkItem?.cancel()
+    let delay = min(30.0, pow(2.0, Double(min(listenerRestartAttempts, 4))) * 2.0)
+    listenerRestartAttempts += 1
+    let item = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      do {
+        SupportDiagnostics.record(
+          "PC pairing: restarting listener after failure; attempt=\(self.listenerRestartAttempts)"
+        )
+        try self.startListenerLocked()
+      } catch {
+        SupportDiagnostics.record(
+          "PC pairing: listener restart failed; error=\(error.localizedDescription)")
+        self.scheduleListenerRestartLocked()
+      }
+    }
+    listenerRestartWorkItem = item
+    queue.asyncAfter(deadline: .now() + delay, execute: item)
+  }
+
+  /// macOS スリープ復帰後にリスナー状態確認と到達可能アドレスの再広告を行う
+  func ensureListeningAfterWake() {
+    queue.async { [weak self] in
+      guard let self else { return }
+      if let listener = self.listener, case .ready = listener.state {
+        self.announcementRevision &+= 1
+        self.publishReachableAddresses()
+        return
+      }
+      self.listenerRestartAttempts = 0
+      do {
+        SupportDiagnostics.record("PC pairing: rebuilding listener after system wake")
+        try self.startListenerLocked()
+      } catch {
+        SupportDiagnostics.record(
+          "PC pairing: wake listener rebuild failed; error=\(error.localizedDescription)")
+        self.scheduleListenerRestartLocked()
+      }
+    }
   }
 
   private func publishReachableAddresses() {
@@ -417,7 +507,16 @@ final class TransferServer: @unchecked Sendable {
             getpeername(client, $0, &peerLength) == 0
           }
         }
-        let peerAddress = hasPeer ? String(cString: inet_ntoa(peer.sin_addr)) : nil
+        // 並列ワーカーから安全に呼び出せる inet_ntop を使用する（非スレッドセーフな inet_ntoa を避ける）
+        let peerAddress: String? = {
+          guard hasPeer else { return nil }
+          var addr = peer.sin_addr
+          var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+          guard inet_ntop(AF_INET, &addr, &buffer, socklen_t(buffer.count)) != nil else {
+            return nil
+          }
+          return String(cString: buffer)
+        }()
         let preparedAt = ProcessInfo.processInfo.systemUptime
         let response = queue.sync { makeResponse(to: body, peerAddress: peerAddress) }
         guard let response else { return }
@@ -558,10 +657,8 @@ final class TransferServer: @unchecked Sendable {
         })
       return
     }
-    let peerAddress: String? = {
-      guard case .hostPort(let host, _) = connection.endpoint else { return nil }
-      return String(describing: host)
-    }()
+    // NWEndpoint.Host の構造化型から IPv4 を抽出し、::ffff: や %en0 等の修飾子混入を防ぐ
+    let peerAddress: String? = Self.extractIPv4Address(from: connection.endpoint)
     let preparedAt = ProcessInfo.processInfo.systemUptime
     guard let response = makeResponse(to: requestData, peerAddress: peerAddress) else {
       connection.cancel()
@@ -632,7 +729,11 @@ final class TransferServer: @unchecked Sendable {
       guard let supplied = request.physicalDeviceID,
         invitation.existingPhysicalDeviceID == nil
           || invitation.existingPhysicalDeviceID == supplied,
-        session.negotiatedPhysicalDeviceID == nil || session.negotiatedPhysicalDeviceID == supplied
+        session.negotiatedPhysicalDeviceID == nil || session.negotiatedPhysicalDeviceID == supplied,
+        // 別の UDID が既に所有している physicalDeviceID の重複登録（Keychain 上書き）を拒否する
+        !state.devices.contains(where: {
+          $0.physicalDeviceID == supplied && $0.udid != session.selected.udid
+        })
       else { return nil }
       physicalDeviceID = supplied
     } else {
@@ -748,16 +849,21 @@ final class TransferServer: @unchecked Sendable {
     else { return nil }
     let identity =
       "\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
-    let expected = Data(
-      HMAC<SHA256>.authenticationCode(
-        for: Data("unpair|v1|\(identity)".utf8),
-        using: SymmetricKey(data: device.secret)))
-    guard supplied == expected else { return nil }
+    let secretKey = SymmetricKey(data: device.secret)
+    guard
+      HMAC<SHA256>.isValidAuthenticationCode(
+        supplied,
+        authenticating: Data("unpair|v1|\(identity)".utf8),
+        using: secretKey)
+    else { return nil }
     if let index = state.devices.firstIndex(where: {
       $0.physicalDeviceID == request.physicalDeviceID
     }) {
       var updated = state
-      updated.revokedDevices.append(updated.devices.remove(at: index))
+      let removed = updated.devices.remove(at: index)
+      if removed.secret.count == 32 {
+        updated.revokedDevices.append(removed)
+      }
       guard (try? Collector.saveState(updated)) != nil else { return nil }
       state = updated
       onPairingRevoked?()
@@ -815,22 +921,19 @@ final class TransferServer: @unchecked Sendable {
       !replay.upgraded.contains(device.physicalDeviceID) || secure,
       replay.used[request.nonce] == nil
     else { return nil }
+    let secretKey = SymmetricKey(data: device.secret)
     let message =
       "v2|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)|\(request.ack ?? "")"
-    let expected = Data(
-      HMAC<SHA256>.authenticationCode(
-        for: Data(message.utf8),
-        using: SymmetricKey(data: device.secret)))
     let backgroundMessage =
       "v2|background|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
-    let expectedBackground = Data(
-      HMAC<SHA256>.authenticationCode(
-        for: Data(backgroundMessage.utf8), using: SymmetricKey(data: device.secret)))
     guard let received = Data(hex: request.mac) else { return nil }
     let backgroundNotice =
       request.presence == "background" && request.ack == ""
-      && received == expectedBackground
-    guard backgroundNotice || received == expected else { return nil }
+      && HMAC<SHA256>.isValidAuthenticationCode(
+        received, authenticating: Data(backgroundMessage.utf8), using: secretKey)
+    let standardNotice = HMAC<SHA256>.isValidAuthenticationCode(
+      received, authenticating: Data(message.utf8), using: secretKey)
+    guard backgroundNotice || standardNotice else { return nil }
     let started = ProcessInfo.processInfo.systemUptime
     defer {
       if request.liveBatteryVersion == nil {
@@ -874,7 +977,13 @@ final class TransferServer: @unchecked Sendable {
     if secure, let peerAddress, let address = IPv4Address(peerAddress) {
       let bytes = Array(address.rawValue)
       if bytes[0] == 100 && (64...127).contains(bytes[1]) {
-        liveBatteryPeerAddresses[device.physicalDeviceID] = peerAddress
+        liveBatteryPeerAddresses[device.physicalDeviceID] = (peerAddress, now)
+      } else if bytes[0] == 10
+        || (bytes[0] == 172 && (16...31).contains(bytes[1]))
+        || (bytes[0] == 192 && bytes[1] == 168)
+      {
+        // 自宅等のプライベート LAN 経由で接続された場合は古い Tailscale 一時経路をクリアする
+        liveBatteryPeerAddresses.removeValue(forKey: device.physicalDeviceID)
       }
     }
     DiagnosticRoutes.rememberPeer(peerAddress, for: device.physicalDeviceID, at: now)
@@ -890,11 +999,10 @@ final class TransferServer: @unchecked Sendable {
       guard let presence = request.presence, ["foreground", "background"].contains(presence),
         let supplied = request.presenceMAC.flatMap(Data.init(hex:))
       else { return nil }
-      let expectedPresence = Data(
-        HMAC<SHA256>.authenticationCode(
-          for: Data("presence|\(request.nonce.uuidString)|\(presence)".utf8),
-          using: SymmetricKey(data: device.secret)))
-      return supplied == expectedPresence ? presence : nil
+      return HMAC<SHA256>.isValidAuthenticationCode(
+        supplied,
+        authenticating: Data("presence|\(request.nonce.uuidString)|\(presence)".utf8),
+        using: secretKey) ? presence : nil
     }()
     onAppPresence?(device.physicalDeviceID, signedPresence != "background", now)
     if signedPresence == "background" { return nil }
@@ -998,13 +1106,12 @@ final class TransferServer: @unchecked Sendable {
       try? SupportDiagnostics.savePhoneReport(report, for: device)
     }
     if let supplied = request.dailyResumeMAC.flatMap(Data.init(hex:)),
-      supplied
-        == Data(
-          HMAC<SHA256>.authenticationCode(
-            for: Data(
-              "daily-resume|v1|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
-                .utf8),
-            using: SymmetricKey(data: device.secret))),
+      HMAC<SHA256>.isValidAuthenticationCode(
+        supplied,
+        authenticating: Data(
+          "daily-resume|v1|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
+            .utf8),
+        using: secretKey),
       let index = state.devices.firstIndex(where: {
         $0.physicalDeviceID == request.physicalDeviceID
       })
@@ -1050,13 +1157,12 @@ final class TransferServer: @unchecked Sendable {
       untilSeconds > now.timeIntervalSince1970,
       untilSeconds <= now.addingTimeInterval(26 * 60 * 60).timeIntervalSince1970,
       let supplied = request.dailyPauseMAC.flatMap(Data.init(hex:)),
-      supplied
-        == Data(
-          HMAC<SHA256>.authenticationCode(
-            for: Data(
-              "daily-pause|v1|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)|\(untilText)"
-                .utf8),
-            using: SymmetricKey(data: device.secret))),
+      HMAC<SHA256>.isValidAuthenticationCode(
+        supplied,
+        authenticating: Data(
+          "daily-pause|v1|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)|\(untilText)"
+            .utf8),
+        using: secretKey),
       let index = state.devices.firstIndex(where: {
         $0.physicalDeviceID == request.physicalDeviceID
       })
@@ -1106,15 +1212,17 @@ final class TransferServer: @unchecked Sendable {
           try BatteryLogStorage.archiveAcknowledged(acknowledged, device: device)
         }
       }
-      let offerEnabled =
-        request.offerVersion == "1"
-        && request.offerMAC.flatMap(Data.init(hex:))
-          == Data(
-            HMAC<SHA256>.authenticationCode(
-              for: Data(
-                "file-offer|v1|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
-                  .utf8),
-              using: SymmetricKey(data: device.secret)))
+      let offerEnabled: Bool = {
+        guard request.offerVersion == "1",
+          let suppliedOffer = request.offerMAC.flatMap(Data.init(hex:))
+        else { return false }
+        return HMAC<SHA256>.isValidAuthenticationCode(
+          suppliedOffer,
+          authenticating: Data(
+            "file-offer|v1|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
+              .utf8),
+          using: secretKey)
+      }()
       if request.offerVersion == "1" && !offerEnabled {
         SupportDiagnostics.record(
           "\(device.name): preflight rejected; capability authentication failed")
@@ -1128,13 +1236,12 @@ final class TransferServer: @unchecked Sendable {
       if offerEnabled, let token = request.offerToken, let digest = request.offerDigest,
         let decision = request.offerDecision, ["have", "send"].contains(decision),
         let supplied = request.offerDecisionMAC.flatMap(Data.init(hex:)),
-        supplied
-          == Data(
-            HMAC<SHA256>.authenticationCode(
-              for: Data(
-                "file-decision|v1|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)|\(token)|\(digest)|\(decision)"
-                  .utf8),
-              using: SymmetricKey(data: device.secret))),
+        HMAC<SHA256>.isValidAuthenticationCode(
+          supplied,
+          authenticating: Data(
+            "file-decision|v1|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)|\(token)|\(digest)|\(decision)"
+              .utf8),
+          using: secretKey),
         let offered = token.hasPrefix("Shared::")
           ? (secure && request.logSourceIdentityVersion == "1"
             ? cloudSharing.resolve(
@@ -1297,6 +1404,30 @@ final class TransferServer: @unchecked Sendable {
       data: frame,
       deviceID: device.physicalDeviceID, requestID: request.nonce,
       file: CloudSharedLogToken.debugLabel(name))
+  }
+
+  /// NWEndpoint から IPv4 アドレス文字列を安全に抽出する（IPv4-mapped IPv6 およびインターフェースサフィックスを除去）
+  static func extractIPv4Address(from endpoint: NWEndpoint) -> String? {
+    guard case .hostPort(let host, _) = endpoint else { return nil }
+    let ipv4: IPv4Address?
+    switch host {
+    case .ipv4(let address):
+      ipv4 = address
+    case .ipv6(let address):
+      ipv4 = address.asIPv4
+    case .name(let text, _):
+      let stripped = text.split(separator: "%", maxSplits: 1).first.map(String.init) ?? text
+      let normalized = stripped.hasPrefix("::ffff:")
+        ? String(stripped.dropFirst("::ffff:".count))
+        : stripped
+      ipv4 = IPv4Address(normalized)
+    @unknown default:
+      ipv4 = nil
+    }
+    guard let ipv4 else { return nil }
+    let bytes = Array(ipv4.rawValue)
+    guard bytes.count == 4 else { return nil }
+    return "\(bytes[0]).\(bytes[1]).\(bytes[2]).\(bytes[3])"
   }
 }
 

@@ -5,7 +5,8 @@ import Foundation
 final class CloudLogSharing {
   private var grants: [UUID: (scope: String, at: Date)] = [:]
   private var lastDecision: [String: String] = [:]
-  private var digests: [String: (size: Int64, modified: Date, digest: String)] = [:]
+  private var digests: [String: (size: Int64, modified: Date, digest: String, lastUsed: Date)] = [:]
+  private static let maxDigestCacheEntries = 4_096
   static let lease: TimeInterval = 15 * 60
   func update(_ id: UUID, scope: String?, now: Date) {
     let was = self.scope(id, now: now)
@@ -66,6 +67,17 @@ final class CloudLogSharing {
     {
       return queued
     }
+    // 旧バージョンのフラットキュー（Host::<name> -> queueRoot/<name>）にもフォールバックする
+    if parsed.base.hasPrefix("Host::") {
+      let name = String(parsed.base.dropFirst("Host::".count))
+      if !name.isEmpty, !name.contains("/"), !name.contains(".."),
+        name.hasPrefix("Analytics-"), name.hasSuffix(".ips.ca.synced"),
+        let flat = try? Collector.directory(for: source).appendingPathComponent(name),
+        FileManager.default.fileExists(atPath: flat.path)
+      {
+        return flat
+      }
+    }
     return BatteryLogStorage.archiveFile(for: parsed.base, deviceID: parsed.origin)
   }
   private func base(_ row: StoredBatteryLog) -> String {
@@ -90,12 +102,27 @@ final class CloudLogSharing {
     guard size <= 64 * 1024 * 1024 else {
       throw CollectorError.failed("Shared log exceeds size limit")
     }
+    let now = Date()
     if let cached = digests[file.path], cached.size == size, cached.modified == modified {
+      digests[file.path] = (size, modified, cached.digest, now)
       return cached.digest
     }
     let value = RawBatteryField.sha256Hex(try Data(contentsOf: file, options: .mappedIfSafe))
-    if digests.count >= 512 { digests.removeAll(keepingCapacity: true) }
-    digests[file.path] = (size, modified, value)
+    if digests.count >= Self.maxDigestCacheEntries {
+      // 全消去による毎回全件再ハッシュを防ぐため、まず失効パスを掃除し、なお超過分のみ古い順に間引く
+      let fm = FileManager.default
+      digests = digests.filter { fm.fileExists(atPath: $0.key) }
+      if digests.count >= Self.maxDigestCacheEntries {
+        let removeCount = max(1, digests.count - (Self.maxDigestCacheEntries * 3 / 4))
+        for key in digests.sorted(by: { $0.value.lastUsed < $1.value.lastUsed })
+          .prefix(removeCount)
+          .map(\.key)
+        {
+          digests.removeValue(forKey: key)
+        }
+      }
+    }
+    digests[file.path] = (size, modified, value, now)
     return value
   }
   func acknowledge(_ token: String, file: URL, recipient: UUID) throws {

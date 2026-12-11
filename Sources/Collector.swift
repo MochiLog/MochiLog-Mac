@@ -183,18 +183,40 @@ enum Collector {
         }
       }
     }
+    // Keychain 鍵が欠損した解除済みレコードが後続の saveState を阻害しないよう起動時に除去する
+    let droppedRevoked = state.revokedDevices.filter { $0.secret.count != 32 }
+    if !droppedRevoked.isEmpty {
+      state.revokedDevices.removeAll { $0.secret.count != 32 }
+      SupportDiagnostics.record(
+        "Pairing state cleanup: dropped \(droppedRevoked.count) revoked device(s) missing Keychain key"
+      )
+      needsMigration = true
+    }
     if needsMigration { try? saveState(state) }
     return state
   }
 
   static func saveState(_ state: CompanionState) throws {
-    for device in state.devices + state.revokedDevices {
-      guard device.secret.count == 32 else {
-        throw CollectorError.failed("Pairing key unavailable")
+    var sanitized = state
+    // 鍵が欠損した解除済み端末は通知不要なため自動除去する
+    let droppedRevoked = sanitized.revokedDevices.filter { $0.secret.count != 32 }
+    if !droppedRevoked.isEmpty {
+      sanitized.revokedDevices.removeAll { $0.secret.count != 32 }
+      SupportDiagnostics.record(
+        "Pairing state save: dropped \(droppedRevoked.count) revoked device(s) missing Keychain key"
+      )
+    }
+    for device in sanitized.devices + sanitized.revokedDevices {
+      if device.secret.count != 32 {
+        // 1台の Keychain 鍵欠損で他端末の保存・ペアリング・設定変更まで恒久ロックアウトしないようスキップして記録する
+        SupportDiagnostics.record(
+          "Pairing state save: skipped Keychain write for device missing 32-byte key; id=\(device.physicalDeviceID.uuidString)"
+        )
+        continue
       }
       try PairingKeyStore.save(device.secret, for: device.physicalDeviceID)
     }
-    let data = try JSONEncoder().encode(state)
+    let data = try JSONEncoder().encode(sanitized)
     try data.write(to: stateURL, options: .atomic)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stateURL.path)
   }
@@ -948,14 +970,33 @@ enum Collector {
       for source in sources {
         let indices = newFiles.indices.filter { (newFiles[$0].source ?? "host") == source }
         guard let first = indices.first else { continue }
-        try pull([first])
+        do {
+          try pull([first])
+        } catch {
+          // 1 ソース（例: Watch）の通信失敗で既に取得済みの他ソース（iPhone）を全破棄しない
+          let message = error.localizedDescription
+          for idx in indices { batchFailures[idx] = message }
+          SupportDiagnostics.record(
+            "\(device.name): direct batch probe failed; source=\(source); failed=\(indices.count); error=\(stableDiagnostic(message))"
+          )
+          continue
+        }
         if let failure = batchFailures[first], readPermissionDenied(failure) {
           blockedIndices.formUnion(indices.dropFirst())
           SupportDiagnostics.record(
             "\(device.name): source download suspended; source=\(source); trigger=AFC permission denied; blocked=\(indices.count - 1); retry=next collection; other sources continue"
           )
         } else if indices.count > 1 {
-          try pull(Array(indices.dropFirst()))
+          let rest = Array(indices.dropFirst())
+          do {
+            try pull(rest)
+          } catch {
+            let message = error.localizedDescription
+            for idx in rest { batchFailures[idx] = message }
+            SupportDiagnostics.record(
+              "\(device.name): direct batch pull failed; source=\(source); failed=\(rest.count); error=\(stableDiagnostic(message))"
+            )
+          }
         }
       }
     }

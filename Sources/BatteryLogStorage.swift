@@ -27,6 +27,7 @@ enum BatteryLogStorage {
   private static let monthsKey = "BatteryLogArchiveRetentionMonths"
   private static let retainKey = "BatteryLogArchiveAfterDelivery"
   private static let formatterLock = NSLock()
+  private static let pruneLock = NSLock()
   private static let tokyoDayFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -144,7 +145,8 @@ enum BatteryLogStorage {
     }
     try? FileManager.default.removeItem(at: resendMarker)
     try? FileManager.default.removeItem(at: autoRepairMarker)
-    try prune()
+    // ローテーション時の競合や一時エラーで ACK 応答自体を失敗させない
+    try? prune()
   }
 
   static func list(devices: [PairedDevice]) -> [StoredBatteryLog] {
@@ -387,12 +389,15 @@ enum BatteryLogStorage {
   }
 
   static func export(_ items: [StoredBatteryLog], to directory: URL) throws {
+    // 送信待ちと保管済みで同一ログが同時に選択された場合は重複コピーをスキップする
+    var exportedDestinations: Set<String> = []
     for item in items {
       let subfolder = directory.appendingPathComponent(item.deviceID.uuidString)
         .appendingPathComponent(item.kind)
         .appendingPathComponent(item.source ?? "")
       try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
       let destination = subfolder.appendingPathComponent(item.name)
+      guard exportedDestinations.insert(destination.path).inserted else { continue }
       guard !FileManager.default.fileExists(atPath: destination.path) else {
         throw CocoaError(.fileWriteFileExists)
       }
@@ -400,7 +405,22 @@ enum BatteryLogStorage {
     }
   }
 
+  /// 削除対象が並行 prune 等で既に消えていた場合は正常扱いとする
+  private static func removeIgnoringMissing(_ url: URL) throws {
+    do {
+      try FileManager.default.removeItem(at: url)
+    } catch let error as CocoaError where error.code == .fileNoSuchFile {
+      return
+    } catch let error as NSError
+      where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT)
+    {
+      return
+    }
+  }
+
   static func prune(now: Date = Date()) throws {
+    pruneLock.lock()
+    defer { pruneLock.unlock() }
     let root = archiveRoot
     guard FileManager.default.fileExists(atPath: root.path),
       let files = FileManager.default.enumerator(
@@ -418,7 +438,7 @@ enum BatteryLogStorage {
       else { continue }
       let date = values.contentModificationDate ?? .distantPast
       if date < cutoff {
-        try FileManager.default.removeItem(at: url)
+        try removeIgnoringMissing(url)
       } else {
         retained.append((url, Int64(values.fileSize ?? 0), date))
       }
@@ -428,7 +448,7 @@ enum BatteryLogStorage {
     guard total > limit else { return }
     for (url, size, _) in retained.sorted(by: { $0.2 < $1.2 }) {
       guard total > limit else { break }
-      try FileManager.default.removeItem(at: url)
+      try removeIgnoringMissing(url)
       total -= size
     }
   }

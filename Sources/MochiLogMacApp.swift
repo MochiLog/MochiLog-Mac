@@ -335,6 +335,14 @@ final class CompanionModel: ObservableObject {
     do { try server.start() } catch {
       status = MacTransferL10n.format("mt_m_02", error.localizedDescription)
     }
+    // macOS スリープ復帰後にリスナー復旧と Bonjour/Tailscale アドレス再広告を実行する
+    NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.server?.ensureListeningAfterWake()
+      }
+    }
     Task {
       await sampleDiagnostics()
       await refresh()
@@ -353,10 +361,14 @@ final class CompanionModel: ObservableObject {
         if !self.appPresence.isEmpty {
           self.presenceClock = Date()
         }
+        let hasVisibleAppWindow =
+          !NSApp.isHidden
+          && NSApp.windows.contains(where: {
+            $0.canBecomeMain && $0.isVisible && !$0.isMiniaturized
+          })
         for device in self.state.devices
         where
-          (self.liveBatteryViews.contains(device.physicalDeviceID)
-          && NSApp.windows.contains(where: { $0.isVisible }))
+          (self.liveBatteryViews.contains(device.physicalDeviceID) && hasVisibleAppWindow)
           || Date().timeIntervalSince(
             self.liveBatteryInterest[device.physicalDeviceID] ?? .distantPast) < 45
         {
@@ -479,7 +491,7 @@ final class CompanionModel: ObservableObject {
 
   func setManualDeviceAddress(_ address: String?) throws {
     guard let udid = selectedUDID,
-      let index = state.devices.firstIndex(where: { $0.udid == udid })
+      state.devices.contains(where: { $0.udid == udid })
     else { return }
     let value = address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if !value.isEmpty {
@@ -489,10 +501,23 @@ final class CompanionModel: ObservableObject {
         throw CollectorError.failed("Enter a valid iPhone or iPad IPv4 address")
       }
     }
-    var updated = state
-    updated.devices[index].manualAddress = value.isEmpty ? nil : value
-    try Collector.saveState(updated)
-    state = updated
+    let normalized = value.isEmpty ? nil : value
+    if let server {
+      // TransferServer.queue 上で原子的に更新し、サーバー側の古い state で上書き消失するのを防ぐ
+      state = try server.setManualAddress(normalized, forUDID: udid)
+    } else if let index = state.devices.firstIndex(where: { $0.udid == udid }) {
+      var updated = state
+      updated.devices[index].manualAddress = normalized
+      try Collector.saveState(updated)
+      state = updated
+    }
+  }
+
+  /// ペアリング QR 表示の終了・デバイス切替時に進行中セッションを確実にキャンセルする
+  func cancelPairing() {
+    server?.cancelPairing()
+    pairingInvitation = nil
+    showPairingQR = false
   }
   var isOSPairingVerified: Bool {
     if case .verified = osPairingState { return true }
@@ -799,7 +824,10 @@ final class CompanionModel: ObservableObject {
       pendingUSBDevice = device
       selectedUDID = device.udid
       await refresh()
-      osPairingState = .awaitingWireless
+      // refresh() 内で無線検証が既に完了していたり別デバイスへ切り替わっていた場合は上書きしない
+      if selectedUDID == device.udid && !isOSPairingVerified {
+        osPairingState = .awaitingWireless
+      }
       status = MacTransferL10n.format("mt_usb_success", device.name)
     } catch {
       status = MacTransferL10n.format("mt_usb_error", error.localizedDescription)
@@ -1425,8 +1453,12 @@ private struct CompanionView: View {
                 Text("\(device.name) (\(device.model))").tag(Optional(device.udid))
               }
             }
-            .onChange(of: model.selectedUDID) { _, _ in
+            .onChange(of: model.selectedUDID) { _, newValue in
               manualDeviceAddress = model.pairedSelected?.manualAddress ?? ""
+              preferencesError = nil
+              if model.pairingInvitation?.udid != newValue {
+                model.cancelPairing()
+              }
               if !model.isRefreshing {
                 Task { [model] in await model.verifySelectedOSPairing() }
               }
@@ -1455,7 +1487,10 @@ private struct CompanionView: View {
               TextField("192.168.1.20", text: $manualDeviceAddress)
                 .textFieldStyle(.roundedBorder).frame(maxWidth: 220)
               Button(MacTransferL10n.text("mt_manual_device_ip_save")) {
-                do { try model.setManualDeviceAddress(manualDeviceAddress) } catch {
+                do {
+                  try model.setManualDeviceAddress(manualDeviceAddress)
+                  preferencesError = nil
+                } catch {
                   preferencesError = error.localizedDescription
                 }
               }
@@ -1463,6 +1498,7 @@ private struct CompanionView: View {
                 do {
                   try model.setManualDeviceAddress(nil)
                   manualDeviceAddress = ""
+                  preferencesError = nil
                 } catch { preferencesError = error.localizedDescription }
               }
             }
@@ -1474,7 +1510,10 @@ private struct CompanionView: View {
               systemImage: "checkmark.circle.fill"
             )
             .foregroundStyle(.green)
-            if model.showPairingQR, let url = model.pairingURL,
+            if model.showPairingQR,
+              let invitation = model.pairingInvitation,
+              invitation.udid == selected.udid,
+              let url = model.pairingURL,
               let image = QRCode.image(for: url)
             {
               HStack(alignment: .top, spacing: 20) {
@@ -1491,18 +1530,16 @@ private struct CompanionView: View {
                   Text(MacTransferL10n.text("mt_019"))
                   Text(MacTransferL10n.text("mt_pair_code_instruction"))
                     .font(.caption).foregroundStyle(.secondary)
-                  if let invitation = model.pairingInvitation {
-                    Text(invitation.code)
-                      .font(.system(.title, design: .monospaced).weight(.bold))
-                      .monospacedDigit()
-                      .tracking(2)
-                      .textSelection(.enabled)
-                      .padding(.horizontal, 12)
-                      .padding(.vertical, 6)
-                      .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-                  }
+                  Text(invitation.code)
+                    .font(.system(.title, design: .monospaced).weight(.bold))
+                    .monospacedDigit()
+                    .tracking(2)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                   Button(MacTransferL10n.text("mt_021")) {
-                    model.showPairingQR = false
+                    model.cancelPairing()
                   }
                 }
               }

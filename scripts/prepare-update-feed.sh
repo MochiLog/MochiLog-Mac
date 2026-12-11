@@ -9,7 +9,15 @@ build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 notes="docs/RELEASE_NOTES_$version.md"
 test -f "$notes"
-bin='Build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin'
+# Xcode ビルド時の -clonedSourcePackagesDirPath (Build/SourcePackages) を優先し、
+# 旧 DerivedData 配下へフォールバックする
+if [[ -x 'Build/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast' ]]; then
+  bin='Build/SourcePackages/artifacts/sparkle/Sparkle/bin'
+else
+  bin='Build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin'
+fi
+test -x "$bin/generate_appcast"
+test -x "$bin/sign_update"
 mkdir -p Build/UpdateFeed
 cp Build/MochiLog-Mac.dmg Build/UpdateFeed/
 cp "$notes" Build/UpdateFeed/MochiLog-Mac.md

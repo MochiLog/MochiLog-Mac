@@ -9,11 +9,16 @@ enum LocalDiagnosticsPairing {
       return nil
     }
     let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-    let legacy = home.appendingPathComponent(".pymobiledevice3", isDirectory: true)
-    let directory =
-      FileManager.default.fileExists(atPath: legacy.path)
-      ? legacy : home.appendingPathComponent(".local/share/pymobiledevice3", isDirectory: true)
-    let path = directory.appendingPathComponent("remote_" + device.udid + ".plist")
+    // ~/.pymobiledevice3 と ~/.local/share/pymobiledevice3 の両方から対象端末のペアリングレコードを探索する
+    let filename = "remote_" + device.udid + ".plist"
+    let candidatePaths = [
+      home.appendingPathComponent(".pymobiledevice3", isDirectory: true).appendingPathComponent(
+        filename),
+      home.appendingPathComponent(".local/share/pymobiledevice3", isDirectory: true)
+        .appendingPathComponent(filename),
+    ]
+    guard let path = candidatePaths.first(where: { FileManager.default.fileExists(atPath: $0.path) })
+    else { return unavailable() }
     guard let size = try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 65536,
       let data = try? Data(contentsOf: path),
       let record = (try? PropertyListSerialization.propertyList(from: data, format: nil))

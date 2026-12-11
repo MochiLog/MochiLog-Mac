@@ -29,6 +29,28 @@ if [[ -z "$TARGET_SHA" ]]; then
   exit 1
 fi
 
+# GitHub Release 作成前に main ブランチ・作業ツリー・origin/main 同期状態を検証する
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+if [[ "$CURRENT_BRANCH" != "main" ]]; then
+  echo "ERROR: publish-release.sh must be run on branch 'main' (current: $CURRENT_BRANCH)." >&2
+  exit 1
+fi
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  echo "ERROR: Working tree or index has uncommitted changes. Commit or stash before publishing." >&2
+  exit 1
+fi
+git fetch origin main --quiet
+LOCAL_HEAD="$(git rev-parse HEAD)"
+REMOTE_HEAD="$(git rev-parse origin/main)"
+if [[ "$LOCAL_HEAD" != "$REMOTE_HEAD" ]]; then
+  echo "ERROR: Local HEAD ($LOCAL_HEAD) is not synchronized with origin/main ($REMOTE_HEAD)." >&2
+  exit 1
+fi
+if [[ "$LOCAL_HEAD" != "$TARGET_SHA" ]]; then
+  echo "ERROR: Local HEAD ($LOCAL_HEAD) does not match CI run headSha ($TARGET_SHA)." >&2
+  exit 1
+fi
+
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mochilog-mac-release.XXXXXX")"
 MNT=""
 cleanup() {

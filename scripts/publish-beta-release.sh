@@ -30,8 +30,13 @@ gh release create "$tag" "$dmg" --repo MochiLog/MochiLog-Mac \
   --target "$(git rev-parse HEAD)" --title "MochiLog Mac $version Beta" \
   --notes-file "$notes" --prerelease
 
-sparkle_bin="Build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
+if [[ -x "Build/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast" ]]; then
+  sparkle_bin="Build/SourcePackages/artifacts/sparkle/Sparkle/bin"
+else
+  sparkle_bin="Build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
+fi
 test -x "$sparkle_bin/generate_appcast"
+test -x "$sparkle_bin/sign_update"
 mkdir -p Build/AppcastArchives
 cp "$dmg" Build/AppcastArchives/MochiLog-Mac-Beta.dmg
 cp "$notes" Build/AppcastArchives/MochiLog-Mac-Beta.md

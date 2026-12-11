@@ -129,6 +129,18 @@ enum SupportDiagnostics {
     eventLock.lock()
     defer { eventLock.unlock() }
     for day in storedDays() { DiagnosticLogArchive.removeDay(day, root: archiveDirectory) }
+    // iPhone 側から同期された日別デバッグログおよびサポートスナップショットも合わせて削除する
+    try? FileManager.default.removeItem(at: phoneArchiveDirectory)
+    if let rootFiles = try? FileManager.default.contentsOfDirectory(
+      at: Collector.root, includingPropertiesForKeys: nil)
+    {
+      for file in rootFiles
+      where file.lastPathComponent.hasPrefix("support-")
+        && file.lastPathComponent.hasSuffix("-iphone.json")
+      {
+        try? FileManager.default.removeItem(at: file)
+      }
+    }
     try? FileManager.default.removeItem(at: eventsURL)
     cachedEventsPath = nil
     cachedEvents = nil
