@@ -4,31 +4,41 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>MochiLog Mac</title>
         <item>
-            <title>1.0.7</title>
-            <pubDate>Thu, 10 Dec 2026 10:53:31 +0000</pubDate>
-            <sparkle:version>45</sparkle:version>
-            <sparkle:shortVersionString>1.0.7</sparkle:shortVersionString>
+            <title>1.0.8</title>
+            <pubDate>Fri, 11 Dec 2026 04:20:53 +0000</pubDate>
+            <sparkle:version>46</sparkle:version>
+            <sparkle:shortVersionString>1.0.8</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.7
+            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.8
 
 ## 日本語
 
-・自動修復のためのアーカイブ再送時、残り件数と自動修復モードをiPhone/iPadアプリへ通知するようにしました。モバイル側でリアルタイムの進捗バーと「完了するまでアプリを閉じないでください」という案内を正確に表示できます。
-・既存のMochiLogアプリ（旧バージョン含む）との後方互換性を維持しています。
+・OSペアリング等の失敗時にコレクターの終了コードが正常終了（0）として返ってしまう不具合を修正し、エラーを正確に検知・表示できるようにしました。
+・Watchログや旧形式のキュー配置を含む正当なキュー階層を受領完了処理で拒否してしまう不具合を修正し、転送キューの詰まりを解消しました。
+・他端末の強制再送マーカーがクラウドログ共有（Shared::）転送に波及しないよう分離しました。
+・診断ログの日別削除時のロック保護を強化し、デバッグログ削除時にiPhone側同期ログもあわせて削除するようにしました。
+・手動IP設定の消失防止、Tailscale経由の外出先ライブバッテリー取得優先順位の改善、スリープ復帰およびリスナー障害時の自動再起動対応を追加しました。
+・Keychain鍵欠損時の全端末保存ロックアウト防止、クラウドログ共有ハッシュキャッシュの高効率化、定数時間HMAC検証およびペアリングUIのセッション管理を強化しました。
+・内蔵コレクターの `pymobiledevice3` を 11.75.0 へ更新しました。
 
 既存のペアリングと保存済みログを引き継ぎます。対応環境はmacOS 27以降です。
 
 ## English
 
-• Added remaining queue count and automatic repair mode metadata to file offers during automatic archive repair transfers so the MochiLog mobile app can display an exact progress bar and a keep-app-open notice.
-• Fully backward compatible with existing MochiLog mobile app versions.
+• Fixed an issue where collector CLI failures (such as system pairing errors) exited with status code 0 instead of propagating non-zero exit codes.
+• Fixed a queue deadlock where `archiveAcknowledged` rejected valid Watch, proxied Host, and flat queue paths.
+• Scoped `.force-resend` markers strictly to each device's own queue so they never affect cloud-shared (`Shared::`) transfers to other devices.
+• Protected daily diagnostic log deletion inside the archive lock and ensured deleting debug logs also removes synced iPhone diagnostic archives.
+• Preserved manual device IP settings across server state updates, prioritized recent Tailscale peer routes for remote live battery queries, and added automatic listener recovery after failure or macOS sleep/wake.
+• Prevented Keychain key loss on one entry from locking out all state saves, optimized cloud sharing digest caching, unified constant-time HMAC verification, and improved pairing session lifecycle management.
+• Updated bundled `pymobiledevice3` to 11.75.0.
 
 Existing pairings and stored logs are preserved. Requires macOS 27 or later.
 ]]></description>
-            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.7/MochiLog-Mac.dmg" length="123905127" type="application/octet-stream" sparkle:edSignature="61Y4Qk4XKRxWVqE3zX3yQP2EAMyTYjtL4xmmFG/iztmTMj+TYIIeQB6v2Vc454yyC0YY1zr7ipoExbSPXbNJBQ=="></enclosure>
+            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.8/MochiLog-Mac.dmg" length="69797496" type="application/octet-stream" sparkle:edSignature="piYtrMGXRmZXfKCfCGNzaxuLyxGR6ho/4D256FO6H64bBCUf6OBJSMxQS1BrJ3h701ONw82FCWWxSybhnOu/Bg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: ZONWkz8Lb/9ykXapT+oWsfkD55RHb2q1TV4k1lRfOyFsXE0j68zpMLONawVCMKiHLu3aDX3HsCm3YNYtO9UVAg==
-length: 2077
+edSignature: Kp7bUoJyDUcfg1M3Mz/SNgSYJ/DFpWx5jHrFEqj4uhJ6KJ7qLib8DBSZU2Q1MqVZD05kKBM2h4Shdf5nxhjRBA==
+length: 3640
 -->
