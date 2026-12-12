@@ -372,7 +372,8 @@ final class CompanionModel: ObservableObject {
           || Date().timeIntervalSince(
             self.liveBatteryInterest[device.physicalDeviceID] ?? .distantPast) < 45
         {
-          await self.refreshBattery(device.physicalDeviceID)
+          let id = device.physicalDeviceID
+          Task { await self.refreshBattery(id) }
         }
       }
     }

@@ -27,7 +27,7 @@ enum BatteryLogStorage {
   private static let monthsKey = "BatteryLogArchiveRetentionMonths"
   private static let retainKey = "BatteryLogArchiveAfterDelivery"
   private static let formatterLock = NSLock()
-  private static let pruneLock = NSLock()
+  private static let storageLock = NSRecursiveLock()
   private static let tokyoDayFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -101,6 +101,8 @@ enum BatteryLogStorage {
   }
 
   static func archiveAcknowledged(_ file: URL, device: PairedDevice) throws {
+    storageLock.lock()
+    defer { storageLock.unlock() }
     let resendMarker = URL(fileURLWithPath: file.path + ".force-resend")
     let autoRepairMarker = URL(fileURLWithPath: file.path + ".auto-repair")
     let queue = try Collector.directory(for: device).standardizedFileURL
@@ -296,6 +298,8 @@ enum BatteryLogStorage {
   }
 
   static func delete(_ items: [StoredBatteryLog]) throws {
+    storageLock.lock()
+    defer { storageLock.unlock() }
     for item in items {
       guard !item.pending else { continue }
       try FileManager.default.removeItem(at: item.url)
@@ -303,6 +307,8 @@ enum BatteryLogStorage {
   }
 
   static func requeue(_ items: [StoredBatteryLog], devices: [PairedDevice]) throws -> Int {
+    storageLock.lock()
+    defer { storageLock.unlock() }
     var copied = 0
     for item in items where !item.pending {
       guard let device = devices.first(where: { $0.physicalDeviceID == item.deviceID }) else {
@@ -345,6 +351,8 @@ enum BatteryLogStorage {
     for device: PairedDevice,
     version: String = "1"
   ) throws -> Int {
+    storageLock.lock()
+    defer { storageLock.unlock() }
     let marker = repairMarkerURL(for: device, version: version)
     guard !FileManager.default.fileExists(atPath: marker.path) else { return 0 }
 
@@ -419,8 +427,8 @@ enum BatteryLogStorage {
   }
 
   static func prune(now: Date = Date()) throws {
-    pruneLock.lock()
-    defer { pruneLock.unlock() }
+    storageLock.lock()
+    defer { storageLock.unlock() }
     let root = archiveRoot
     guard FileManager.default.fileExists(atPath: root.path),
       let files = FileManager.default.enumerator(

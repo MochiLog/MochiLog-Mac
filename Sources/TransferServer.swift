@@ -51,6 +51,7 @@ private struct SealedPullRequest: Decodable {
 private struct ReplayState: Codable {
   var used: [UUID: Date] = [:]
   var upgraded: Set<UUID> = []
+  var acceptIssuedAfter: Int64?
 }
 
 private struct PreparedResponse {
@@ -158,8 +159,26 @@ final class TransferServer: @unchecked Sendable {
     let url = Collector.root.appendingPathComponent("transfer-replay.json")
     if !FileManager.default.fileExists(atPath: url.path) {
       replayState = ReplayState()
-    } else if let data = try? Data(contentsOf: url) {
-      replayState = try? JSONDecoder().decode(ReplayState.self, from: data)
+    } else {
+      do {
+        let data = try Data(contentsOf: url)
+        do {
+          replayState = try JSONDecoder().decode(ReplayState.self, from: data)
+        } catch is DecodingError {
+          let backup = url.appendingPathExtension("corrupt-\(UUID().uuidString)")
+          try FileManager.default.copyItem(at: url, to: backup)
+          // Previously accepted envelopes can be dated up to five minutes ahead.
+          let fence = Int64(ceil(Date().timeIntervalSince1970)) + Self.secureReplayWindow
+          let recovered = ReplayState(
+            upgraded: Set((state.devices + state.revokedDevices).map(\.physicalDeviceID)),
+            acceptIssuedAfter: fence)
+          if saveReplayState(recovered) {
+            SupportDiagnostics.record("Replay state recovered; authenticated transfers resume after the previous request window expires")
+          }
+        }
+      } catch {
+        SupportDiagnostics.record("Replay state could not be restored: \(error.localizedDescription)")
+      }
     }
   }
 
@@ -173,7 +192,9 @@ final class TransferServer: @unchecked Sendable {
       replayState = value
       return true
     } catch {
-      onStatus?("Replay protection could not be saved: \(error.localizedDescription)")
+      let message = "Replay protection could not be saved: \(error.localizedDescription)"
+      SupportDiagnostics.record(message)
+      onStatus?(message)
       return false
     }
   }
@@ -341,9 +362,10 @@ final class TransferServer: @unchecked Sendable {
       guard let self else { return }
       if let listener = self.listener, case .ready = listener.state {
         self.announcementRevision &+= 1
-        self.publishReachableAddresses()
+        self.publishReachableAddresses(forceTailnet: true)
         return
       }
+      self.updateTailnetSocket(address: self.tailnetAddress, force: true)
       self.listenerRestartAttempts = 0
       do {
         SupportDiagnostics.record("PC pairing: rebuilding listener after system wake")
@@ -356,14 +378,14 @@ final class TransferServer: @unchecked Sendable {
     }
   }
 
-  private func publishReachableAddresses() {
+  private func publishReachableAddresses(forceTailnet: Bool = false) {
     guard let listener, let port = listener.port else { return }
     let wifiInterfaces = Set(
       pathMonitor?.currentPath.availableInterfaces
         .filter { $0.type == .wifi }.map(\.name) ?? [])
     let routes = Self.localIPv4Addresses(wifiInterfaces: wifiInterfaces)
     #if !TRANSFER_TESTING
-      updateTailnetSocket(address: routes.tailnet.first)
+      updateTailnetSocket(address: routes.tailnet.first, force: forceTailnet)
     #endif
     guard !routes.lan.isEmpty || tailnetAddress != nil else { return }
     var fields = [
@@ -384,6 +406,9 @@ final class TransferServer: @unchecked Sendable {
 
   #if TRANSFER_TESTING
     var testListeningPort: UInt16? { queue.sync { listener?.port?.rawValue } }
+    func testPrepareResponse(_ request: Data) -> Data? {
+      queue.sync { makeResponse(to: request)?.data }
+    }
     func startTestTailnetReceiver() {
       queue.sync { updateTailnetSocket(address: "127.0.0.1") }
     }
@@ -393,11 +418,17 @@ final class TransferServer: @unchecked Sendable {
     localIPv4Addresses(wifiInterfaces: []).tailnet.first
   }
 
-  private func updateTailnetSocket(address: String?) {
-    guard address != tailnetAddress else { return }
-    tailnetReadSource?.cancel()
-    tailnetReadSource = nil
-    tailnetAddress = nil
+  private var tailnetRebindPending = false
+
+  private func updateTailnetSocket(address: String?, force: Bool = false) {
+    guard !tailnetRebindPending, force || address != tailnetAddress else { return }
+    if let source = tailnetReadSource {
+      tailnetReadSource = nil
+      tailnetAddress = nil
+      tailnetRebindPending = true
+      source.cancel()
+      return
+    }
     guard let address else { return }
     let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
     guard fd >= 0 else { return }
@@ -440,7 +471,12 @@ final class TransferServer: @unchecked Sendable {
         }
       }
     }
-    source.setCancelHandler { Darwin.close(fd) }
+    source.setCancelHandler { [weak self] in
+      Darwin.close(fd)
+      guard let self, self.tailnetRebindPending else { return }
+      self.tailnetRebindPending = false
+      self.publishReachableAddresses()
+    }
     tailnetReadSource = source
     tailnetAddress = address
     source.resume()
@@ -535,6 +571,7 @@ final class TransferServer: @unchecked Sendable {
               client, bytes.baseAddress!.advanced(by: offset),
               response.data.count - offset, 0)
           }
+          if written < 0 && errno == EINTR { continue }
           guard written > 0 else { return }
           offset += written
         }
@@ -879,12 +916,15 @@ final class TransferServer: @unchecked Sendable {
       ])).map { $0 + Data([10]) }
   }
 
+  private static let secureReplayWindow: Int64 = 300
+
   private func decodePullRequest(_ data: Data) -> (PullRequest, Bool)? {
     if let envelope = try? JSONDecoder().decode(SealedPullRequest.self, from: data),
       envelope.version == "3"
     {
       let now = Date().timeIntervalSince1970
-      guard abs(now - Double(envelope.issuedAt)) <= 300,
+      guard abs(now - Double(envelope.issuedAt)) <= Double(Self.secureReplayWindow),
+        replayState?.acceptIssuedAfter.map({ envelope.issuedAt > $0 }) ?? true,
         let device = (state.devices + state.revokedDevices).first(where: {
           $0.physicalDeviceID == envelope.physicalDeviceID
         }),
@@ -908,6 +948,23 @@ final class TransferServer: @unchecked Sendable {
     guard let request = try? JSONDecoder().decode(PullRequest.self, from: data)
     else { return nil }
     return (request, false)
+  }
+
+  private func readTransferLog(_ file: URL) throws -> Data {
+    let limit = 64 * 1024 * 1024
+    let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+    guard values.isRegularFile == true, values.isSymbolicLink != true else {
+      throw CocoaError(.fileReadUnsupportedScheme)
+    }
+    let reader = try FileHandle(forReadingFrom: file)
+    defer { try? reader.close() }
+    guard try reader.seekToEnd() <= limit else {
+      throw CocoaError(.fileReadTooLarge)
+    }
+    try reader.seek(toOffset: 0)
+    let contents = try reader.read(upToCount: limit + 1) ?? Data()
+    guard contents.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+    return contents
   }
 
   private func makeResponse(to requestData: Data, peerAddress: String? = nil) -> PreparedResponse? {
@@ -1247,13 +1304,8 @@ final class TransferServer: @unchecked Sendable {
             ? cloudSharing.resolve(
               token, recipient: device.physicalDeviceID, devices: state.devices, now: now) : nil)
           : try Collector.queueFile(for: token, device: device),
-        FileManager.default.fileExists(atPath: offered.path)
+        let bytes = try? readTransferLog(offered)
       {
-        let attrs = try FileManager.default.attributesOfItem(atPath: offered.path)
-        guard ((attrs[.size] as? NSNumber)?.int64Value ?? Int64.max) <= 64 * 1024 * 1024 else {
-          return nil
-        }
-        let bytes = try Data(contentsOf: offered, options: .mappedIfSafe)
         let actual = RawBatteryField.sha256Hex(bytes)
         let forced =
           !token.hasPrefix("Shared::")
@@ -1287,16 +1339,39 @@ final class TransferServer: @unchecked Sendable {
         )
       }
       let ownPending = try Collector.pending(for: device)
-      let own = ownPending.first
+      var own: URL?
+      var name = ""
+      var content = Data()
+      for candidate in ownPending {
+        do {
+          let token = try Collector.queueToken(for: candidate, device: device)
+          guard token.utf8.count <= 1024 else {
+            throw CollectorError.failed("Invalid queue token length")
+          }
+          content = try readTransferLog(candidate)
+          own = candidate
+          name = token
+          break
+        } catch {
+          SupportDiagnostics.record(
+            "Transfer: skipped queue entry \(candidate.lastPathComponent); \(error.localizedDescription)")
+        }
+      }
       let shared =
         own == nil && secure && request.cloudSharingVersion == "1"
           && request.logSourceIdentityVersion == "1" && offerEnabled
         ? cloudSharing.next(recipient: device.physicalDeviceID, devices: state.devices, now: now)
         : nil
-      let next = own ?? shared?.file
-      let name =
-        try shared?.token ?? own.map { try Collector.queueToken(for: $0, device: device) } ?? ""
-      let content = try next.map { try Data(contentsOf: $0, options: .mappedIfSafe) } ?? Data()
+      var next = own
+      if let shared {
+        do {
+          content = try readTransferLog(shared.file)
+          name = shared.token
+          next = shared.file
+        } catch {
+          SupportDiagnostics.record("Transfer: shared queue entry unavailable; \(error.localizedDescription)")
+        }
+      }
       if offerEnabled, let next {
         guard content.count <= 64 * 1024 * 1024 else { return nil }
         let digest = RawBatteryField.sha256Hex(content)

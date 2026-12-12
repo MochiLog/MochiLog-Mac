@@ -50,7 +50,8 @@ private func request(
   halfClose: Bool = false,
   overridePayload: [String: String]? = nil, offerEnabled: Bool = false,
   offer: (token: String, digest: String, decision: String)? = nil,
-  sealed: Bool = false, issuedAt: Int64? = nil, extra: [String: String] = [:]
+  sealed: Bool = false, issuedAt: Int64? = nil, extra: [String: String] = [:],
+  prepare: ((Data) -> Data?)? = nil
 ) throws -> Data {
   let message =
     presence == "background"
@@ -136,7 +137,9 @@ private func request(
       "box": box.base64EncodedString(),
     ]
   }
-  let data = try JSONSerialization.data(withJSONObject: wirePayload) + Data([10])
+  let payloadData = try JSONSerialization.data(withJSONObject: wirePayload)
+  if let prepare { return prepare(payloadData) ?? Data() }
+  let data = payloadData + Data([10])
   let connection = NWConnection(to: endpoint, using: .tcp)
   let queue = DispatchQueue(label: "mochilog.transfer.test.connection")
   let finished = DispatchSemaphore(value: 0)
@@ -875,6 +878,12 @@ struct TransferProtocolTests {
     let afterInvalidMAC = try Collector.pending(for: device)
     try check(afterInvalidMAC.count == 2, "Invalid MAC changed the queue")
 
+    let oversized = try Collector.directory(for: device).appendingPathComponent(
+      "Host/Analytics-2026-09-01-oversized.ips.ca.synced")
+    try Data().write(to: oversized)
+    let oversizedWriter = try FileHandle(forWritingTo: oversized)
+    try oversizedWriter.truncate(atOffset: 64 * 1024 * 1024 + 1)
+    try oversizedWriter.close()
     let firstNonce = UUID()
     let phoneReport = Data(#"{"schema":1,"platform":"iOS","recentEvents":["synthetic"]}"#.utf8)
     print("Checking first authenticated transfer")
@@ -885,7 +894,8 @@ struct TransferProtocolTests {
       context: (hostID, device.physicalDeviceID, firstNonce))
     try check(
       first.0 == hostToken && first.1 == hostContent,
-      "Host payload or token was incorrect")
+      "A bad queue head prevented sending the next valid payload")
+    try FileManager.default.removeItem(at: oversized)
     try check(authenticatedRequests == 1, "Authenticated app contact was not recorded")
     try check(presenceEvents == [true], "Client request did not register as foreground")
     try check(transferEvents == [true, false], "Transfer activity did not close cleanly")
@@ -2097,6 +2107,39 @@ struct TransferProtocolTests {
         !FileManager.default.fileExists(atPath: target.path),
         "正当なキュー階層 \(rel) が archiveAcknowledged 後にクリーンに処理されること")
     }
+
+    print("Checking corrupt replay recovery and expiry fence")
+    let corrupt = Data("incomplete replay ledger".utf8)
+    try corrupt.write(to: replayFile, options: .atomic)
+    let recoveryState = Collector.loadState()
+    let recovered = TransferServer(state: recoveryState)
+    let blocked = try request(
+      endpoint, hostID: hostID, device: v3Paired, nonce: secureNonce,
+      sealed: true, prepare: recovered.testPrepareResponse)
+    try check(blocked.isEmpty, "Recovery accepted an envelope from the previous replay window")
+    let recoveredLegacy = try request(
+      endpoint, hostID: hostID, device: v3Paired, prepare: recovered.testPrepareResponse)
+    try check(recoveredLegacy.isEmpty, "Recovery allowed an existing device to downgrade")
+    let quarantine = try FileManager.default.contentsOfDirectory(
+      at: Collector.root, includingPropertiesForKeys: nil
+    ).first { $0.lastPathComponent.hasPrefix("transfer-replay.json.corrupt-") }
+    let retainedCorruption = try quarantine.map { try Data(contentsOf: $0) }
+    try check(retainedCorruption == corrupt, "Corrupt ledger was not preserved")
+
+    let recoveredData = try Data(contentsOf: replayFile)
+    guard var recoveredJSON = try JSONSerialization.jsonObject(with: recoveredData) as? [String: Any],
+      let fence = recoveredJSON["acceptIssuedAfter"] as? Int64
+    else { throw TestFailure.failed("Recovery did not persist a replay fence") }
+    let currentSecond = Int64(Date().timeIntervalSince1970)
+    try check(fence >= currentSecond + 290, "Replay fence did not cover the allowed clock skew")
+    // Simulate passage of the expiry window without a five-minute test delay.
+    recoveredJSON["acceptIssuedAfter"] = currentSecond - 1
+    try JSONSerialization.data(withJSONObject: recoveredJSON).write(to: replayFile, options: .atomic)
+    let resumed = TransferServer(state: recoveryState)
+    let fresh = try request(
+      endpoint, hostID: hostID, device: v3Paired, sealed: true,
+      prepare: resumed.testPrepareResponse)
+    try check(!fresh.isEmpty, "Fresh encrypted transfers did not resume")
 
     print(
       "PASS: authenticated transfer, replay rejection, host/Watch separation, acknowledgements, diagnostics, and repeat pull"
