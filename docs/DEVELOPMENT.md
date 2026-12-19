@@ -93,3 +93,9 @@ See [the implementation and verification notes](PAIRING_DIAGNOSTICS_2026-11-13.m
 ### 1.0.9 dependency check (2026-12-12)
 
 The official PyPI JSON endpoint for pymobiledevice3 reported 11.75.0, matching requirements-build.txt. No collector version or bridge change was needed. The native transfer regression tests passed locally on the target OS, including skipping oversized queue entries. The release workflow checks the bundled collector separately.
+
+### Collector dependencies (2026-12-20)
+
+PyPI listed pymobiledevice3 11.78.1 as the stable release. Both desktop builds now use that version with Nuitka 4.4.4. The [upstream changes since 11.75.0](https://github.com/doronz88/pymobiledevice3/compare/v11.75.0...v11.78.1) include clearer pairing errors, remote command help and updated dependency requirements. The bridge still uses the same arguments for device selection, log collection and diagnostics.
+
+All 15 Python tests and the native transfer suite passed locally. The standalone arm64 collector passed the isolated smoke test without a system Python on PATH. It reported 11.78.1 and passed the direct-provider contract and CLI argument checks. See the [macOS compiler run](https://github.com/MochiLog/MochiLog-Mac/actions/runs/50506003112) for the hosted build.
