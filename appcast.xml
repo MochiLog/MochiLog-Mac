@@ -4,35 +4,31 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>MochiLog Mac</title>
         <item>
-            <title>1.0.11</title>
-            <pubDate>Sat, 19 Dec 2026 09:48:30 +0000</pubDate>
-            <sparkle:version>49</sparkle:version>
-            <sparkle:shortVersionString>1.0.11</sparkle:shortVersionString>
+            <title>1.0.12</title>
+            <pubDate>Sat, 19 Dec 2026 14:36:07 +0000</pubDate>
+            <sparkle:version>50</sparkle:version>
+            <sparkle:shortVersionString>1.0.12</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.11
+            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.12
 
 ## 日本語
 
-- 保管庫の解析ログを1文字も端折らず完全可逆のまま超高圧縮（LZMA＋端末・月別 Solid パック）で保存できるようになりました。既存の非圧縮ログも自動で安全に圧縮移行されます。
-- 保存期間と容量上限に「無制限」を追加しました（新規利用時は保管オン・圧縮オン・期間無制限・容量無制限が初期設定になり、既存のユーザー設定は維持されます）。
-- 保管庫から特定の日だけ選んで削除する際のパック再圧縮や、選択したログの標準 ZIP エクスポートに対応しました。
-- 再送・自動修復・他端末への暗号化共有時は展開済みの原本ログをそのまま使用します。
+- ポルトガル語（ブラジル）、ベトナム語、タイ語、トルコ語を追加しました。これまでの日本語、英語、簡体字中国語、繁体字中国語、韓国語、スペイン語、フランス語、ドイツ語と合わせて、全12言語に対応しました。
+- 「PC連携」の用語をiOS版・Windows版と統一しました。
 
 macOS 27以降に対応しています。
 
 ## English
 
-- Added 100% lossless ultra-compact archiving (LZMA + per-device monthly solid packs) for stored analytics logs without stripping any data. Existing uncompressed archives are safely migrated in the background.
-- Added "Unlimited" options for retention period and storage limit (enabled with compression on and unlimited defaults for new setups, while preserving existing user settings).
-- Added re-packing on per-day selective deletion and standard ZIP export of original logs alongside folder export.
-- Resend, automatic repair, and encrypted cloud log sharing transparently use the full original log bytes.
+- Added Brazilian Portuguese, Vietnamese, Thai, and Turkish. Together with Japanese, English, Simplified Chinese, Traditional Chinese, Korean, Spanish, French, and German, this brings the total to 12 languages.
+- Updated PC Link terminology to match the iOS and Windows apps.
 
 Requires macOS 27 or later.
 ]]></description>
-            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.11/MochiLog-Mac.dmg" length="70111869" type="application/octet-stream" sparkle:edSignature="hsvRrC/hH3egMgAhcT5y8Duw3/24Hk6LHZCPRItuoWdP1qBxpsS5Z2qmUE1C3vsg/EH6IaBHQMmby7PpemW1BA=="></enclosure>
+            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.12/MochiLog-Mac.dmg" length="70349140" type="application/octet-stream" sparkle:edSignature="ZMsCo1VFBoNBB+VzBi5cKyUvDDZGwwqRQRYsfCFM552VnyJ6Phv2j622M1G8cNvPF2C2Ezg942qDcomxFsYrDw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: t7K11fAqMFL4t4pLLVf/EhlEkiiWPPilbwkpqaYSS2dO3LsU4Dz8oASHPGMyS5GErimVDoUEFQUvCI50igJXAw==
-length: 2625
+edSignature: Ce6YLd8+SpkcgklxDPj2SShj9VvL7mNSe/tp09ayjemAseIA6voL1yRpUpCA9i/hZg4c3uPLwoGsDgY8ulN1Dw==
+length: 1899
 -->
