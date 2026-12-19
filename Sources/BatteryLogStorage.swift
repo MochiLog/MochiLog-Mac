@@ -1,4 +1,5 @@
 import Foundation
+import ZIPFoundation
 
 struct StoredBatteryLog: Identifiable {
   let id: String
@@ -11,7 +12,54 @@ struct StoredBatteryLog: Identifiable {
   let storedAt: Date
   let pending: Bool
 
-  var name: String { url.lastPathComponent }
+  let rawSize: Int64
+  let relativePath: String
+  let packFileName: String?
+  let sha256: String?
+  var isCompressed: Bool {
+    packFileName != nil || url.lastPathComponent.hasSuffix(BatteryLogCodec.suffix)
+  }
+  var name: String { (relativePath as NSString).lastPathComponent }
+
+  init(
+    id: String, url: URL, deviceID: UUID, deviceName: String, kind: String, source: String?,
+    size: Int64, storedAt: Date, pending: Bool, rawSize: Int64? = nil, relativePath: String? = nil,
+    packFileName: String? = nil, sha256: String? = nil
+  ) {
+    self.id = id
+    self.url = url
+    self.deviceID = deviceID
+    self.deviceName = deviceName
+    self.kind = kind
+    self.source = source
+    self.size = size
+    self.storedAt = storedAt
+    self.pending = pending
+    self.rawSize = rawSize ?? size
+    self.relativePath =
+      relativePath
+      ?? [kind, source, url.lastPathComponent].compactMap { $0 }.joined(separator: "/")
+    self.packFileName = packFileName
+    self.sha256 = sha256
+  }
+
+  init(
+    url: URL, deviceID: UUID, deviceName: String, path: BatteryLogPath, size: Int64,
+    storedAt: Date, pending: Bool, rawSize: Int64? = nil, packFileName: String? = nil,
+    sha256: String? = nil
+  ) {
+    self.init(
+      id: "\(pending ? "pending" : "archive")/\(deviceID.uuidString)/\(path.relative)",
+      url: url, deviceID: deviceID, deviceName: deviceName, kind: path.kind, source: path.source,
+      size: size, storedAt: storedAt, pending: pending, rawSize: rawSize,
+      relativePath: path.relative, packFileName: packFileName, sha256: sha256)
+  }
+
+  func verify(_ bytes: Data) throws {
+    guard bytes.count == rawSize, sha256.map({ $0 == RawBatteryField.sha256Hex(bytes) }) ?? true
+    else { throw CocoaError(.fileReadCorruptFile) }
+  }
+
   var logDay: String { String(name.dropFirst("Analytics-".count).prefix(10)) }
 }
 
@@ -27,7 +75,12 @@ enum BatteryLogStorage {
   private static let monthsKey = "BatteryLogArchiveRetentionMonths"
   private static let retainKey = "BatteryLogArchiveAfterDelivery"
   private static let formatterLock = NSLock()
-  private static let storageLock = NSRecursiveLock()
+  private static let compressionKey = "BatteryLogArchiveCompressionEnabled"
+  static let storageLock = NSRecursiveLock()
+  private static let maintenanceLock = NSRecursiveLock()
+  private static let maintenanceQueue = DispatchQueue(label: "MochiLog.archive", qos: .background)
+  private static var scheduled = false
+  static let maintenanceFinished = Notification.Name("BatteryLogArchiveMaintenanceFinished")
   private static let tokyoDayFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -86,18 +139,29 @@ enum BatteryLogStorage {
   }
 
   static var retainsAfterDelivery: Bool {
-    get { UserDefaults.standard.bool(forKey: retainKey) }
+    get { UserDefaults.standard.object(forKey: retainKey) as? Bool ?? true }
     set { UserDefaults.standard.set(newValue, forKey: retainKey) }
   }
 
+  static var compressionEnabled: Bool {
+    get { UserDefaults.standard.object(forKey: compressionKey) as? Bool ?? true }
+    set { UserDefaults.standard.set(newValue, forKey: compressionKey) }
+  }
+
   static var limitMB: Int {
-    get { max(1, UserDefaults.standard.object(forKey: capacityKey) as? Int ?? 500) }
-    set { UserDefaults.standard.set(max(1, newValue), forKey: capacityKey); try? prune() }
+    get { max(0, UserDefaults.standard.integer(forKey: capacityKey)) }
+    set {
+      UserDefaults.standard.set(max(0, newValue), forKey: capacityKey)
+      try? prune()
+    }
   }
 
   static var retentionMonths: Int {
-    get { max(1, UserDefaults.standard.object(forKey: monthsKey) as? Int ?? 1) }
-    set { UserDefaults.standard.set(max(1, newValue), forKey: monthsKey); try? prune() }
+    get { max(0, UserDefaults.standard.integer(forKey: monthsKey)) }
+    set {
+      UserDefaults.standard.set(max(0, newValue), forKey: monthsKey)
+      try? prune()
+    }
   }
 
   static func archiveAcknowledged(_ file: URL, device: PairedDevice) throws {
@@ -111,111 +175,143 @@ enum BatteryLogStorage {
       throw CollectorError.failed("Invalid battery log queue path")
     }
     let relative = String(source.path.dropFirst(queue.path.count + 1))
-    let parts = relative.split(separator: "/").map(String.init)
-    guard
-      parts.count == 1
-        || ((parts.count == 2 || parts.count == 3) && ["Host", "Watch"].contains(parts[0])),
-      let name = parts.last, name.hasPrefix("Analytics-"), name.count >= 20
-    else {
+    guard let path = BatteryLogPath(relative) else {
       throw CollectorError.failed("Invalid battery log queue path")
     }
-    let kind = parts.count == 1 ? "Host" : parts[0]
-    let sourceName = parts.count == 3 ? parts[1] : nil
     try recordReceipt(
-      VerifiedBatteryReceipt(
-        kind: kind,
-        source: sourceName,
-        day: String(name.dropFirst("Analytics-".count).prefix(10))), for: device)
+      VerifiedBatteryReceipt(kind: path.kind, source: path.source, day: path.day), for: device)
     guard retainsAfterDelivery else {
       try FileManager.default.removeItem(at: file)
       try? FileManager.default.removeItem(at: resendMarker)
       try? FileManager.default.removeItem(at: autoRepairMarker)
       return
     }
-    let destination = archiveRoot.appendingPathComponent(device.physicalDeviceID.uuidString)
-      .appendingPathComponent(relative)
-    try FileManager.default.createDirectory(
-      at: destination.deletingLastPathComponent(),
-      withIntermediateDirectories: true)
-    if FileManager.default.fileExists(atPath: destination.path) {
-      try FileManager.default.removeItem(at: source)
-    } else {
-      try FileManager.default.moveItem(at: source, to: destination)
-      try FileManager.default.setAttributes(
-        [.modificationDate: Date(), .posixPermissions: 0o600],
-        ofItemAtPath: destination.path)
-    }
+    try archive(for: device).store(source, path: path, compress: compressionEnabled)
+    try FileManager.default.removeItem(at: source)
     try? FileManager.default.removeItem(at: resendMarker)
     try? FileManager.default.removeItem(at: autoRepairMarker)
-    // ローテーション時の競合や一時エラーで ACK 応答自体を失敗させない
-    try? prune()
+    // 連続受信をまとめ、ACK では月次の再圧縮や剪定を待たない。
+    if !scheduled {
+      scheduled = true
+      maintenanceQueue.asyncAfter(deadline: .now() + 30) {
+        storageLock.withLock { scheduled = false }
+        performMaintenance()
+      }
+    }
+  }
+
+  static func performMaintenance() {
+    do { try compactArchives() } catch {
+      SupportDiagnostics.record("Battery archive: compression failed (\((error as NSError).code))")
+    }
+    do { try prune() } catch {
+      SupportDiagnostics.record("Battery archive: pruning failed (\((error as NSError).code))")
+    }
+    DispatchQueue.main.async {
+      NotificationCenter.default.post(name: maintenanceFinished, object: nil)
+    }
+  }
+
+  private static func archive(for device: PairedDevice) -> BatteryLogArchive {
+    BatteryLogArchive(deviceID: device.physicalDeviceID, deviceName: device.name)
+  }
+
+  private static func archives(_ devices: [PairedDevice] = []) -> [BatteryLogArchive] {
+    let folders =
+      (try? FileManager.default.contentsOfDirectory(
+        at: archiveRoot, includingPropertiesForKeys: nil)) ?? []
+    return folders.compactMap { folder in
+      guard let id = UUID(uuidString: folder.lastPathComponent) else { return nil }
+      let name = devices.first { $0.physicalDeviceID == id }?.name ?? id.uuidString
+      return BatteryLogArchive(deviceID: id, deviceName: name)
+    }
   }
 
   static func list(devices: [PairedDevice]) -> [StoredBatteryLog] {
-    var rows: [StoredBatteryLog] = []
-    let names = devices.reduce(into: [UUID: String]()) { result, device in
-      result[device.physicalDeviceID] = device.name
+    storageLock.withLock {
+      let rows = devices.flatMap(pendingRows) + archives(devices).flatMap { (try? $0.rows()) ?? [] }
+      return rows.sorted { $0.storedAt > $1.storedAt }
     }
-    for device in devices {
-      if let queue = try? Collector.directory(for: device) {
-        rows += scan(
-          queue, deviceID: device.physicalDeviceID,
-          deviceName: device.name, pending: true)
-      }
-    }
-    if let folders = try? FileManager.default.contentsOfDirectory(
-      at: archiveRoot,
-      includingPropertiesForKeys: [.isDirectoryKey])
-    {
-      for folder in folders {
-        guard let deviceID = UUID(uuidString: folder.lastPathComponent) else { continue }
-        rows += scan(
-          folder, deviceID: deviceID,
-          deviceName: names[deviceID] ?? deviceID.uuidString, pending: false)
-      }
-    }
-    return rows.sorted { $0.storedAt > $1.storedAt }
   }
 
-  /// 特定 1 台分のキューとアーカイブのみを走査する（他端末のディレクトリ走査を回避）
   static func list(for device: PairedDevice) -> [StoredBatteryLog] {
-    var rows: [StoredBatteryLog] = []
-    if let queue = try? Collector.directory(for: device) {
-      rows += scan(
-        queue, deviceID: device.physicalDeviceID,
-        deviceName: device.name, pending: true)
+    storageLock.withLock {
+      let archived = (try? archive(for: device).rows()) ?? []
+      return (pendingRows(device) + archived).sorted { $0.storedAt > $1.storedAt }
     }
-    let folder = archiveRoot.appendingPathComponent(
-      device.physicalDeviceID.uuidString, isDirectory: true)
-    if FileManager.default.fileExists(atPath: folder.path) {
-      rows += scan(
-        folder, deviceID: device.physicalDeviceID,
-        deviceName: device.name, pending: false)
-    }
-    return rows.sorted { $0.storedAt > $1.storedAt }
   }
 
-  /// base（例: `Host::Analytics-...` / `Watch::<source>::Analytics-...`）からアーカイブファイルを O(1) で直接解決する
-  static func archiveFile(for base: String, deviceID: UUID) -> URL? {
+  private static func archivedRow(for base: String, deviceID: UUID) throws -> StoredBatteryLog? {
     let parts = base.components(separatedBy: "::")
-    guard (parts.count == 2 && parts[0] == "Host") || (parts.count == 3 && parts[0] == "Watch"),
-      let name = parts.last, name.hasPrefix("Analytics-"), name.hasSuffix(".ips.ca.synced")
-    else { return nil }
-    let root = archiveRoot.appendingPathComponent(deviceID.uuidString, isDirectory: true)
-      .standardizedFileURL
-    var candidate = root
-    for part in parts {
-      candidate.appendPathComponent(part)
-    }
-    let standardized = candidate.standardizedFileURL
-    guard standardized.path.hasPrefix(root.path + "/"),
-      FileManager.default.fileExists(atPath: standardized.path)
-    else { return nil }
-    return standardized
+    guard !base.contains("/"), (2...3).contains(parts.count) else { return nil }
+    let path = parts.joined(separator: "/")
+    guard BatteryLogPath(path) != nil else { return nil }
+    let rows = try BatteryLogArchive(deviceID: deviceID, deviceName: "").rows()
+    return rows.first { $0.relativePath == path }
+      ?? rows.first { "Host/" + $0.relativePath == path }
   }
 
-  // Only verified battery logs reach the queue or archive. Do not infer a
-  // watch-free iPhone from an empty Watch folder: its log may arrive later.
+  static func readRawData(for item: StoredBatteryLog) throws -> Data {
+    try storageLock.withLock {
+      guard let row = try currentRows([item]).first else { throw CocoaError(.fileReadNoSuchFile) }
+      return try BatteryLogArchive.read(row)
+    }
+  }
+
+  static func readArchivedData(for base: String, deviceID: UUID) throws -> Data? {
+    try storageLock.withLock {
+      guard let row = try archivedRow(for: base, deviceID: deviceID) else { return nil }
+      return try BatteryLogArchive.read(row)
+    }
+  }
+
+  private static var cacheRoot: URL { Collector.root.appendingPathComponent("SharedLogCache") }
+
+  private static func cleanCache() {
+    let manager = FileManager.default
+    guard
+      let files = manager.enumerator(
+        at: cacheRoot, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])
+    else { return }
+    let cutoff = Date().addingTimeInterval(-24 * 3600)
+    for case let url as URL in files {
+      if let info = try? url.resourceValues(forKeys: [
+        .contentModificationDateKey, .isRegularFileKey,
+      ]),
+        info.isRegularFile == true, let date = info.contentModificationDate, date < cutoff
+      {
+        try? manager.removeItem(at: url)
+      }
+    }
+  }
+
+  static func materializeArchivedFile(for base: String, deviceID: UUID) -> URL? {
+    storageLock.withLock {
+      guard let row = try? archivedRow(for: base, deviceID: deviceID),
+        row.rawSize <= 64 * 1024 * 1024
+      else { return nil }
+      guard let digest = row.sha256 else { return row.url }
+      let url = cacheRoot.appendingPathComponent(deviceID.uuidString)
+        .appendingPathComponent(digest).appendingPathComponent(row.relativePath)
+      if let info = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+        info.fileSize == Int(row.rawSize), let date = info.contentModificationDate,
+        date >= row.storedAt, let bytes = try? Data(contentsOf: url, options: .mappedIfSafe),
+        RawBatteryField.sha256Hex(bytes) == digest
+      {
+        return url
+      }
+      do {
+        try BatteryLogCodec.write(try BatteryLogArchive.read(row), to: url)
+        return url
+      } catch { return nil }
+    }
+  }
+
+  static func archiveFile(for base: String, deviceID: UUID) -> URL? {
+    materializeArchivedFile(for: base, deviceID: deviceID)
+  }
+
+  // Watch のログは遅れて届くことがあるため、空のフォルダだけで未使用と判断しない。
   static func hasRequiredDailyLogs(for device: PairedDevice, on day: String) -> Bool {
     hasRequiredDailyLogs(
       model: device.model, rows: list(for: device), on: day,
@@ -259,76 +355,67 @@ enum BatteryLogStorage {
     return expectedWatches.isSubset(of: todayWatches)
   }
 
-  private static func scan(
-    _ root: URL, deviceID: UUID, deviceName: String,
-    pending: Bool
-  ) -> [StoredBatteryLog] {
-    guard
+  private static func pendingRows(_ device: PairedDevice) -> [StoredBatteryLog] {
+    guard let root = try? Collector.directory(for: device),
       let files = FileManager.default.enumerator(
         at: root,
         includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
     else { return [] }
-    let rootPrefix = root.standardizedFileURL.path + "/"
-    return files.compactMap { element -> StoredBatteryLog? in
+    let prefix = root.standardizedFileURL.path + "/"
+    return files.compactMap { element in
       guard let url = element as? URL,
-        url.lastPathComponent.hasPrefix("Analytics-"),
-        url.lastPathComponent.hasSuffix(".ips.ca.synced"),
+        url.standardizedFileURL.path.hasPrefix(prefix),
+        let path = BatteryLogPath(String(url.standardizedFileURL.path.dropFirst(prefix.count))),
         let values = try? url.resourceValues(forKeys: [
           .isRegularFileKey, .fileSizeKey, .contentModificationDateKey,
         ]),
         values.isRegularFile == true
       else { return nil }
-      let filePath = url.standardizedFileURL.path
-      guard filePath.hasPrefix(rootPrefix) else { return nil }
-      let relative = String(filePath.dropFirst(rootPrefix.count))
-      let parts = relative.split(separator: "/").map(String.init)
-      guard
-        parts.count == 1
-          || ((parts.count == 2 || parts.count == 3) && ["Host", "Watch"].contains(parts[0]))
-      else { return nil }
-      let kind = parts.count == 1 ? "Host" : parts[0]
       return StoredBatteryLog(
-        id: "\(pending ? "pending" : "archive")/\(deviceID.uuidString)/\(relative)",
-        url: url, deviceID: deviceID, deviceName: deviceName, kind: kind,
-        source: parts.count == 3 ? parts[1] : nil,
-        size: Int64(values.fileSize ?? 0),
-        storedAt: values.contentModificationDate ?? .distantPast,
-        pending: pending)
+        url: url, deviceID: device.physicalDeviceID, deviceName: device.name,
+        path: path, size: Int64(values.fileSize ?? 0),
+        storedAt: values.contentModificationDate ?? .distantPast, pending: true)
     }
   }
 
-  static func delete(_ items: [StoredBatteryLog]) throws {
-    storageLock.lock()
-    defer { storageLock.unlock() }
-    for item in items {
-      guard !item.pending else { continue }
-      try FileManager.default.removeItem(at: item.url)
+  /// 一覧を開いたまま保管形式が変わっても、論理パスから現在の原本を取得する。
+  private static func currentRows(_ items: [StoredBatteryLog]) throws -> [StoredBatteryLog] {
+    var result: [StoredBatteryLog] = []
+    for (id, group) in Dictionary(grouping: items, by: \.deviceID) {
+      let archive = BatteryLogArchive(deviceID: id, deviceName: group[0].deviceName)
+      let rows = group.allSatisfy(\.pending) ? [] : try archive.rows()
+      let current = Dictionary(uniqueKeysWithValues: rows.map { ($0.relativePath, $0) })
+      var seen = Set<String>()
+      let selected = try group.compactMap { item -> StoredBatteryLog? in
+        guard seen.insert(item.relativePath).inserted else { return nil }
+        guard let row = item.pending ? item : current[item.relativePath],
+          BatteryLogPath(row.relativePath) != nil
+        else { throw CocoaError(.fileReadNoSuchFile) }
+        return row
+      }
+      result += selected
     }
+    return result
   }
 
   static func requeue(_ items: [StoredBatteryLog], devices: [PairedDevice]) throws -> Int {
     storageLock.lock()
     defer { storageLock.unlock() }
     var copied = 0
-    for item in items where !item.pending {
+    let selected = items.filter { item in
+      !item.pending && devices.contains { $0.physicalDeviceID == item.deviceID }
+    }
+    try BatteryLogArchive.visit(currentRows(selected)) { item, bytes in
       guard let device = devices.first(where: { $0.physicalDeviceID == item.deviceID }) else {
-        continue
+        return
       }
-      let archived = archiveRoot.appendingPathComponent(item.deviceID.uuidString)
-      let archivePath = archived.standardizedFileURL.path
-      let filePath = item.url.standardizedFileURL.path
-      guard filePath.hasPrefix(archivePath + "/") else { continue }
-      let relative = String(filePath.dropFirst(archivePath.count + 1))
-      let destination = try Collector.directory(for: device).appendingPathComponent(relative)
-      guard !FileManager.default.fileExists(atPath: destination.path) else { continue }
-      try FileManager.default.createDirectory(
-        at: destination.deletingLastPathComponent(),
-        withIntermediateDirectories: true)
+      let destination = try Collector.directory(for: device).appendingPathComponent(
+        item.relativePath)
+      guard !FileManager.default.fileExists(atPath: destination.path) else { return }
+      try BatteryLogCodec.write(bytes, to: destination, overwrite: false)
       do {
-        try FileManager.default.copyItem(at: item.url, to: destination)
         try Data().write(
-          to: URL(fileURLWithPath: destination.path + ".force-resend"),
-          options: .atomic)
+          to: URL(fileURLWithPath: destination.path + ".force-resend"), options: .atomic)
       } catch {
         try? FileManager.default.removeItem(at: destination)
         throw error
@@ -366,12 +453,12 @@ enum BatteryLogStorage {
         if $0.storedAt == $1.storedAt { return $0.name > $1.name }
         return $0.storedAt > $1.storedAt
       }.prefix(3)
-      return try recent.contains { try hasSecondBatteryPack(in: $0.url) }
+      return try recent.contains { try hasSecondBatteryPack(in: $0) }
     }
   }
 
-  private static func hasSecondBatteryPack(in file: URL) throws -> Bool {
-    let data = try Data(contentsOf: file, options: .mappedIfSafe)
+  private static func hasSecondBatteryPack(in item: StoredBatteryLog) throws -> Bool {
+    let data = try readRawData(for: item)
     for key in [#""BatteryPackID":1"#, #""BatteryPackID": 1"#] {
       let pattern = Data(key.utf8)
       var start = data.startIndex
@@ -393,13 +480,11 @@ enum BatteryLogStorage {
     let marker = repairMarkerURL(for: device, version: version)
     guard !FileManager.default.fileExists(atPath: marker.path) else { return 0 }
 
-    let archivedDir = archiveRoot.appendingPathComponent(device.physicalDeviceID.uuidString)
-    let archivedLogs = scan(
-      archivedDir, deviceID: device.physicalDeviceID, deviceName: device.name, pending: false)
+    let archivedLogs = try archive(for: device).rows()
     // 対象外でも 0 件の完了マーカーを残し、次回からは保管庫の走査を省く。
     let queued =
       try shouldRequeue(archivedLogs)
-      ? enqueueRepairLogs(archivedLogs, from: archivedDir, for: device) : 0
+      ? enqueueRepairLogs(archivedLogs, for: device) : 0
     let payload = try JSONSerialization.data(withJSONObject: [
       "version": version,
       "requeued": queued,
@@ -415,22 +500,14 @@ enum BatteryLogStorage {
   }
 
   private static func enqueueRepairLogs(
-    _ archivedLogs: [StoredBatteryLog], from archivedDir: URL, for device: PairedDevice
+    _ archivedLogs: [StoredBatteryLog], for device: PairedDevice
   ) throws -> Int {
-    let archivePath = archivedDir.standardizedFileURL.path
     let queueRoot = try Collector.directory(for: device)
     var queued = 0
-
-    for item in archivedLogs {
-      let filePath = item.url.standardizedFileURL.path
-      guard filePath.hasPrefix(archivePath + "/") else { continue }
-      let relative = String(filePath.dropFirst(archivePath.count + 1))
-      let destination = queueRoot.appendingPathComponent(relative)
-      try FileManager.default.createDirectory(
-        at: destination.deletingLastPathComponent(),
-        withIntermediateDirectories: true)
+    try BatteryLogArchive.visit(archivedLogs) { item, bytes in
+      let destination = queueRoot.appendingPathComponent(item.relativePath)
       if !FileManager.default.fileExists(atPath: destination.path) {
-        try FileManager.default.copyItem(at: item.url, to: destination)
+        try BatteryLogCodec.write(bytes, to: destination, overwrite: false)
       }
       let forceMarker = URL(fileURLWithPath: destination.path + ".force-resend")
       if !FileManager.default.fileExists(atPath: forceMarker.path) {
@@ -447,68 +524,127 @@ enum BatteryLogStorage {
     return queued
   }
 
-  static func export(_ items: [StoredBatteryLog], to directory: URL) throws {
-    // 送信待ちと保管済みで同一ログが同時に選択された場合は重複コピーをスキップする
-    var exportedDestinations: Set<String> = []
-    for item in items {
-      let subfolder = directory.appendingPathComponent(item.deviceID.uuidString)
-        .appendingPathComponent(item.kind)
-        .appendingPathComponent(item.source ?? "")
-      try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
-      let destination = subfolder.appendingPathComponent(item.name)
-      guard exportedDestinations.insert(destination.path).inserted else { continue }
-      guard !FileManager.default.fileExists(atPath: destination.path) else {
-        throw CocoaError(.fileWriteFileExists)
+  private static func exportEntries(
+    _ items: [StoredBatteryLog], body: (String, Data) throws -> Void
+  ) throws {
+    // 書き出し中はパックの置換だけを止め、別ログの ACK は受け付ける。
+    try maintenanceLock.withLock {
+      let selected = try storageLock.withLock { try currentRows(items) }
+      var seen = Set<String>()
+      try BatteryLogArchive.visit(selected) { item, bytes in
+        let path = [item.deviceID.uuidString, item.kind, item.source, item.name].compactMap { $0 }
+          .joined(separator: "/")
+        guard seen.insert(path).inserted else { return }
+        try body(path, bytes)
       }
-      try FileManager.default.copyItem(at: item.url, to: destination)
     }
   }
 
-  /// 削除対象が並行 prune 等で既に消えていた場合は正常扱いとする
-  private static func removeIgnoringMissing(_ url: URL) throws {
-    do {
-      try FileManager.default.removeItem(at: url)
-    } catch let error as CocoaError where error.code == .fileNoSuchFile {
-      return
-    } catch let error as NSError
-      where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT)
-    {
-      return
+  static func export(_ items: [StoredBatteryLog], to directory: URL) throws {
+    try exportEntries(items) { path, bytes in
+      try BatteryLogCodec.write(bytes, to: directory.appendingPathComponent(path), overwrite: false)
     }
+  }
+
+  static func exportZIP(_ items: [StoredBatteryLog], to zipURL: URL) throws {
+    let temporary = try BatteryLogCodec.temporary(beside: zipURL)
+    defer { try? FileManager.default.removeItem(at: temporary) }
+    do {
+      let zip = try Archive(url: temporary, accessMode: .create)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+      try exportEntries(items) { path, bytes in
+        try zip.addEntry(
+          with: path, type: .file, uncompressedSize: Int64(bytes.count),
+          permissions: 0o600, compressionMethod: .deflate
+        ) { position, count in
+          let start = Int(position)
+          return bytes.subdata(in: start..<min(start + count, bytes.count))
+        }
+      }
+    }
+    try BatteryLogCodec.replace(zipURL, with: temporary)
+  }
+
+  static func compactArchives(devices: [PairedDevice]? = nil) throws {
+    try maintenanceLock.withLock {
+      storageLock.withLock { cleanCache() }
+      guard compressionEnabled else { return }
+      for archive in devices?.map(archive(for:)) ?? archives() {
+        let rows = try storageLock.withLock { try archive.rows(recovering: true) }
+        let buckets = try Dictionary(grouping: rows) { row in
+          guard let path = BatteryLogPath(row.relativePath) else {
+            throw CocoaError(.fileReadInvalidFileName)
+          }
+          return path.packName
+        }
+        for (name, items) in buckets {
+          try Task.checkCancellation()
+          guard compressionEnabled else { return }
+          guard items.contains(where: { $0.packFileName == nil }) else { continue }
+          try archive.rewrite(items, packName: name, excluding: [])
+        }
+      }
+    }
+  }
+
+  static func delete(_ items: [StoredBatteryLog]) throws {
+    try maintenanceLock.withLock {
+      for (id, group) in Dictionary(grouping: items.filter { !$0.pending }, by: \.deviceID) {
+        let archive = BatteryLogArchive(deviceID: id, deviceName: group[0].deviceName)
+        let removed = Set(group.map(\.relativePath))
+        let rows = try storageLock.withLock { try archive.rows() }
+        for (pack, members) in Dictionary(grouping: rows, by: \.packFileName) {
+          let targets = members.filter { removed.contains($0.relativePath) }
+          guard !targets.isEmpty else { continue }
+          if let pack {
+            try archive.rewrite(members, packName: pack, excluding: removed)
+          } else {
+            try storageLock.withLock {
+              for row in targets { try archive.removeLoose(row.relativePath) }
+              _ = try archive.rows()
+            }
+          }
+          for row in targets {
+            if let digest = row.sha256 {
+              let file = cacheRoot.appendingPathComponent(id.uuidString)
+                .appendingPathComponent(digest).appendingPathComponent(row.relativePath)
+              try? FileManager.default.removeItem(at: file)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  static func archiveDiskUsage() -> (compressedBytes: Int64, rawBytes: Int64, count: Int) {
+    let rows = list(devices: [])
+    return (rows.reduce(0) { $0 + $1.size }, rows.reduce(0) { $0 + $1.rawSize }, rows.count)
   }
 
   static func prune(now: Date = Date()) throws {
-    storageLock.lock()
-    defer { storageLock.unlock() }
-    let root = archiveRoot
-    guard FileManager.default.fileExists(atPath: root.path),
-      let files = FileManager.default.enumerator(
-        at: root,
-        includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
-    else { return }
-    let cutoff = Calendar.current.date(byAdding: .month, value: -retentionMonths, to: now) ?? now
-    var retained: [(URL, Int64, Date)] = []
-    for case let url as URL in files {
-      guard url.lastPathComponent.hasSuffix(".ips.ca.synced"),
-        let values = try? url.resourceValues(forKeys: [
-          .isRegularFileKey, .fileSizeKey, .contentModificationDateKey,
-        ]),
-        values.isRegularFile == true
-      else { continue }
-      let date = values.contentModificationDate ?? .distantPast
-      if date < cutoff {
-        try removeIgnoringMissing(url)
-      } else {
-        retained.append((url, Int64(values.fileSize ?? 0), date))
+    let months = retentionMonths
+    let megabytes = limitMB
+    guard months > 0 || megabytes > 0 else { return }
+    try maintenanceLock.withLock {
+      if months > 0, let cutoff = Calendar.current.date(byAdding: .month, value: -months, to: now) {
+        try delete(list(devices: []).filter { $0.storedAt < cutoff })
       }
-    }
-    let limit = Int64(limitMB) * 1_000_000
-    var total = retained.reduce(Int64(0)) { $0 + $1.1 }
-    guard total > limit else { return }
-    for (url, size, _) in retained.sorted(by: { $0.2 < $1.2 }) {
-      guard total > limit else { break }
-      try removeIgnoringMissing(url)
-      total -= size
+      guard megabytes > 0, megabytes <= Int64.max / 1_000_000 else { return }
+      let limit = Int64(megabytes) * 1_000_000
+      // Solid 圧縮では一件を消した後のサイズを按分値から予測できないため、再圧縮後に実測する。
+      while true {
+        let rows = list(devices: [])
+        var total = rows.reduce(Int64(0)) { $0 + $1.size }
+        guard total > limit else { return }
+        var targets: [StoredBatteryLog] = []
+        for row in rows.sorted(by: { $0.storedAt < $1.storedAt }) where total > limit {
+          targets.append(row)
+          if row.packFileName != nil { break }
+          total -= row.size
+        }
+        try delete(targets)
+      }
     }
   }
 }

@@ -1,10 +1,14 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BatteryLogLibraryView: View {
   @EnvironmentObject private var model: CompanionModel
   @State private var rows: [StoredBatteryLog] = []
   @State private var archiveBytes: Int64 = 0
+  @State private var rawBytes: Int64 = 0
+  @State private var compress = BatteryLogStorage.compressionEnabled
+  @State private var optimizing = false
   @State private var pendingBytes: Int64 = 0
   @State private var selected: Set<String> = []
   @State private var search = ""
@@ -30,6 +34,30 @@ struct BatteryLogLibraryView: View {
     return rows.filter { selected.contains($0.id) }
   }
 
+  private func capacity(_ value: Int) -> String {
+    if value == 0 { return MacTransferL10n.text("mt_battery_unlimited") }
+    if value == 1000 || value == 5000 { return "\(value / 1000) GB" }
+    return "\(value) MB"
+  }
+
+  private func duration(_ value: Int) -> String {
+    if value == 0 { return MacTransferL10n.text("mt_battery_unlimited") }
+    let formatter = DateComponentsFormatter()
+    formatter.unitsStyle = .full
+    let years = value == 12 || value == 24
+    formatter.allowedUnits = years ? .year : .month
+    let components = years ? DateComponents(year: value / 12) : DateComponents(month: value)
+    return formatter.string(from: components) ?? String(value)
+  }
+
+  private var usage: String {
+    let stored = ByteCountFormatter.string(fromByteCount: archiveBytes, countStyle: .file)
+    let raw = ByteCountFormatter.string(fromByteCount: rawBytes, countStyle: .file)
+    let saved = rawBytes > 0 ? max(0, 1 - Double(archiveBytes) / Double(rawBytes)) : 0
+    let percent = saved.formatted(.percent.precision(.fractionLength(1)))
+    return MacTransferL10n.format("mt_battery_usage", stored, raw, percent, capacity(limitMB))
+  }
+
   var body: some View {
     let selectedRows = currentSelectedRows()
     let pairedIDs = Set(model.state.devices.map(\.physicalDeviceID))
@@ -44,14 +72,27 @@ struct BatteryLogLibraryView: View {
             .onChange(of: retain) { _, value in BatteryLogStorage.retainsAfterDelivery = value }
           Text(MacTransferL10n.text("mt_battery_keep_hint"))
             .font(.caption).foregroundStyle(.secondary)
+          HStack {
+            Toggle(MacTransferL10n.text("mt_battery_compression"), isOn: $compress)
+              .onChange(of: compress) { _, value in
+                BatteryLogStorage.compressionEnabled = value
+                if value { optimize() }
+              }
+            Spacer()
+            if optimizing { ProgressView().controlSize(.small) }
+            Button(MacTransferL10n.text("mt_battery_optimize")) { optimize() }
+              .disabled(!compress || optimizing)
+          }
           HStack(spacing: 18) {
-            Stepper(value: $limitMB, in: 100...100_000, step: 100) {
-              Text("\(MacTransferL10n.text("mt_battery_limit")): \(limitMB) MB")
-                .monospacedDigit()
+            Picker(MacTransferL10n.text("mt_battery_limit"), selection: $limitMB) {
+              ForEach(Set([0, 100, 500, 1000, 5000, limitMB]).sorted(), id: \.self) { value in
+                Text(capacity(value)).tag(value)
+              }
             }
-            Stepper(value: $months, in: 1...60) {
-              Text("\(MacTransferL10n.text("mt_battery_months")): \(months)")
-                .monospacedDigit()
+            Picker(MacTransferL10n.text("mt_battery_duration"), selection: $months) {
+              ForEach(Set([0, 1, 3, 6, 12, 24, months]).sorted(), id: \.self) { value in
+                Text(duration(value)).tag(value)
+              }
             }
           }
           .onChange(of: limitMB) { _, value in
@@ -72,11 +113,8 @@ struct BatteryLogLibraryView: View {
       }
 
       HStack {
-        Label(
-          "\(MacTransferL10n.text("mt_battery_archive_usage")): \(ByteCountFormatter.string(fromByteCount: archiveBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(limitMB) * 1_000_000, countStyle: .file))",
-          systemImage: "externaldrive"
-        )
-        .monospacedDigit()
+        Label(usage, systemImage: "externaldrive")
+          .monospacedDigit()
         Spacer()
         Text(
           "\(MacTransferL10n.text("mt_battery_pending_usage")): \(ByteCountFormatter.string(fromByteCount: pendingBytes, countStyle: .file))"
@@ -146,7 +184,7 @@ struct BatteryLogLibraryView: View {
                 )
             }
             .padding(.vertical, 2)
-            .help(item.name)
+            .help(item.relativePath)
             .tag(item.id)
           }
           .frame(minHeight: 260)
@@ -163,6 +201,13 @@ struct BatteryLogLibraryView: View {
           exportSelection(selectedRows)
         } label: {
           Label(MacTransferL10n.text("mt_battery_export"), systemImage: "square.and.arrow.up")
+        }
+        .disabled(selectedRows.isEmpty)
+
+        Button {
+          exportSelection(selectedRows, zip: true)
+        } label: {
+          Label(MacTransferL10n.text("mt_battery_zip"), systemImage: "doc.zipper")
         }
         .disabled(selectedRows.isEmpty)
 
@@ -188,6 +233,10 @@ struct BatteryLogLibraryView: View {
       if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
     }
     .onAppear { refresh(prune: true) }
+    .onReceive(NotificationCenter.default.publisher(for: BatteryLogStorage.maintenanceFinished)) {
+      _ in
+      refresh(prune: false)
+    }
     .confirmationDialog(
       MacTransferL10n.text("mt_battery_delete_confirm"),
       isPresented: $showingDelete
@@ -209,6 +258,25 @@ struct BatteryLogLibraryView: View {
     }
   }
 
+  private func optimize() {
+    guard !optimizing else { return }
+    optimizing = true
+    Task.detached(priority: .utility) {
+      do {
+        try BatteryLogStorage.compactArchives()
+        await MainActor.run {
+          optimizing = false
+          refresh(prune: true)
+        }
+      } catch {
+        await MainActor.run {
+          optimizing = false
+          notice = error.localizedDescription
+        }
+      }
+    }
+  }
+
   private func refresh(prune: Bool) {
     refreshGeneration += 1
     let generation = refreshGeneration
@@ -220,12 +288,19 @@ struct BatteryLogLibraryView: View {
       }
       let listed = BatteryLogStorage.list(devices: devices)
       var archived: Int64 = 0
+      var original: Int64 = 0
       var pending: Int64 = 0
       for item in listed {
-        if item.pending { pending += item.size } else { archived += item.size }
+        if item.pending {
+          pending += item.size
+        } else {
+          archived += item.size
+          original += item.rawSize
+        }
       }
       let finalPruneError = pruneError
       let finalArchived = archived
+      let finalOriginal = original
       let finalPending = pending
       let ids = Set(listed.map(\.id))
       await MainActor.run {
@@ -233,31 +308,53 @@ struct BatteryLogLibraryView: View {
         if let finalPruneError { notice = finalPruneError }
         rows = listed
         archiveBytes = finalArchived
+        rawBytes = finalOriginal
         pendingBytes = finalPending
         selected.formIntersection(ids)
       }
     }
   }
 
-  private func exportSelection(_ selectedRows: [StoredBatteryLog]) {
-    let panel = NSOpenPanel()
-    panel.canChooseDirectories = true
-    panel.canChooseFiles = false
+  private func exportSelection(_ selectedRows: [StoredBatteryLog], zip: Bool = false) {
+    let panel: NSSavePanel
+    if zip {
+      panel = NSSavePanel()
+      panel.allowedContentTypes = [.zip]
+      panel.nameFieldStringValue = "MochiLog.zip"
+    } else {
+      let open = NSOpenPanel()
+      open.canChooseDirectories = true
+      open.canChooseFiles = false
+      open.prompt = MacTransferL10n.text("mt_battery_export")
+      panel = open
+    }
     panel.canCreateDirectories = true
-    panel.prompt = MacTransferL10n.text("mt_battery_export")
     guard panel.runModal() == .OK, let destination = panel.url else { return }
-    do {
-      try BatteryLogStorage.export(selectedRows, to: destination)
-      notice = "\(selectedRows.count) \(MacTransferL10n.text("mt_battery_exported"))"
-    } catch { notice = error.localizedDescription }
+    Task.detached(priority: .userInitiated) {
+      do {
+        if zip {
+          try BatteryLogStorage.exportZIP(selectedRows, to: destination)
+        } else {
+          try BatteryLogStorage.export(selectedRows, to: destination)
+        }
+        await MainActor.run {
+          notice = "\(selectedRows.count) \(MacTransferL10n.text("mt_battery_exported"))"
+        }
+      } catch { await MainActor.run { notice = error.localizedDescription } }
+    }
   }
 
   private func resendSelection(_ selectedRows: [StoredBatteryLog]) {
-    do {
-      let count = try BatteryLogStorage.requeue(selectedRows, devices: model.state.devices)
-      model.sendQueuedNow()
-      notice = "\(count) \(MacTransferL10n.text("mt_battery_requeued"))"
-      refresh(prune: false)
-    } catch { notice = error.localizedDescription }
+    let devices = model.state.devices
+    Task.detached(priority: .userInitiated) {
+      do {
+        let count = try BatteryLogStorage.requeue(selectedRows, devices: devices)
+        await MainActor.run {
+          model.sendQueuedNow()
+          notice = "\(count) \(MacTransferL10n.text("mt_battery_requeued"))"
+          refresh(prune: false)
+        }
+      } catch { await MainActor.run { notice = error.localizedDescription } }
+    }
   }
 }

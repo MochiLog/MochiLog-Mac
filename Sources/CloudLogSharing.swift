@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Grants are deliberately memory-only: a restart requires fresh confirmation.
+/// 同意はメモリ内だけで保持し、再起動後は改めて確認する。
 final class CloudLogSharing {
   private var grants: [UUID: (scope: String, at: Date)] = [:]
   private var lastDecision: [String: String] = [:]
@@ -78,7 +78,7 @@ final class CloudLogSharing {
         return flat
       }
     }
-    return BatteryLogStorage.archiveFile(for: parsed.base, deviceID: parsed.origin)
+    return BatteryLogStorage.materializeArchivedFile(for: parsed.base, deviceID: parsed.origin)
   }
   private func base(_ row: StoredBatteryLog) -> String {
     ([row.kind] + (row.source.map { [$0] } ?? []) + [row.name]).joined(separator: "::")
@@ -126,7 +126,7 @@ final class CloudLogSharing {
     return value
   }
   func acknowledge(_ token: String, file: URL, recipient: UUID) throws {
-    // ACK verification uses the current bytes, never a cached digest.
+    // ACK ではキャッシュしたダイジェストを使わず、実際の原本を検証する。
     let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
     guard ((attributes[.size] as? NSNumber)?.int64Value ?? Int64.max) <= 64 * 1024 * 1024 else {
       throw CollectorError.failed("Shared log exceeds size limit")
@@ -142,7 +142,7 @@ final class CloudLogSharing {
     let url = ledgerURL(recipient)
     try JSONEncoder().encode(values).write(to: url, options: .atomic)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    // A foreign ACK never consumes the source queue or its daily receipt.
+    // 共有先の ACK では送信元のキューや日別の受領記録を消さない。
   }
   func next(recipient: UUID, devices: [PairedDevice], now: Date) -> (token: String, file: URL)? {
     guard let scope = scope(recipient, now: now) else { return nil }
@@ -155,12 +155,18 @@ final class CloudLogSharing {
       let token = CloudSharedLogToken(scope: scope, origin: row.deviceID, base: base(row))
       guard CloudSharedLogToken.validBase(token.base),
         eligible(token, recipient: recipient, devices: devices, now: now),
-        row.size <= 64 * 1024 * 1024,
-        let digest = try? digest(row.url)
+        row.rawSize <= 64 * 1024 * 1024
       else { continue }
-      if receipts[Self.receiptKey(token.value, digest: digest)] == nil {
-        return (token.value, row.url)
+      if let sha = row.sha256, receipts[Self.receiptKey(token.value, digest: sha)] != nil {
+        continue
       }
+      let candidate =
+        row.isCompressed
+        ? resolve(token.value, recipient: recipient, devices: devices, now: now) : row.url
+      guard let file = candidate, let digest = try? digest(file),
+        receipts[Self.receiptKey(token.value, digest: digest)] == nil
+      else { continue }
+      return (token.value, file)
     }
     return nil
   }

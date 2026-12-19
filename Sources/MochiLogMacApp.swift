@@ -285,7 +285,9 @@ final class CompanionModel: ObservableObject {
   }
 
   init() {
-    try? BatteryLogStorage.prune()
+    Task.detached(priority: .background) {
+      BatteryLogStorage.performMaintenance()
+    }
     let server = TransferServer(state: state)
     self.server = server
     server.onLiveBatteryRequested = { [weak self] id, manual in

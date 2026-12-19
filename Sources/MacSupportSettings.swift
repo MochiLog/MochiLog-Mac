@@ -26,6 +26,7 @@ enum MacSupportSettings {
           ?? true,
         "automaticUpdateChecks": defaults.bool(forKey: "automaticUpdateChecks"),
         "retainDeliveredLogs": BatteryLogStorage.retainsAfterDelivery,
+        "batteryArchiveCompressionEnabled": BatteryLogStorage.compressionEnabled,
       ],
       limits: [
         "debugRetentionDays": SupportDiagnostics.retentionDays,

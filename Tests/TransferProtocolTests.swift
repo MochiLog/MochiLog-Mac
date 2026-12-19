@@ -243,6 +243,7 @@ struct TransferProtocolTests {
   static func main() throws {
     if NativeDiagnosticTests.fixture() { return }
     try NativeDiagnosticTests.run()
+    try BatteryLogArchiveTests.run()
     let oldCollection = try JSONDecoder().decode(
       NativeDiagnostics.Collection.self,
       from: Data(
@@ -2025,6 +2026,33 @@ struct TransferProtocolTests {
     try check(
       audit.contains("Transfer trace:") && audit.contains("elapsedMs="), "Transfer timing missing")
     try check(!audit.contains(scope), "Cloud account scope leaked into support logs")
+    BatteryLogStorage.retainsAfterDelivery = true
+    BatteryLogStorage.compressionEnabled = true
+    let archivedBytes = foreignBytes + Data([0, 255])
+    try archivedBytes.write(to: sourceFile)
+    let archivedDigest = RawBatteryField.sha256Hex(archivedBytes)
+    try BatteryLogStorage.archiveAcknowledged(sourceFile, device: peers[1])
+    for packed in [false, true] {
+      if packed {
+        try BatteryLogStorage.compactArchives(devices: [peers[1]])
+      }
+      let recipient = packed ? 0 : 3
+      let row = BatteryLogStorage.list(for: peers[1]).first
+      try check(row?.isCompressed == true && (row?.packFileName != nil) == packed,
+        "共有元を単体またはパックで保管")
+      let offer = try cloudRequest(recipient, scope: scope)
+      let json = try JSONDecoder().decode([String: String].self, from: offer.1)
+      try check(json["token"] == foreignToken && json["sha256"] == archivedDigest,
+        "圧縮保管後も原本のダイジェストで共有")
+      let reply = try cloudRequest(recipient, scope: scope, offer: (foreignToken, archivedDigest, "send"))
+      try check(reply.0 == foreignToken && reply.1 == archivedBytes, "圧縮保管後の暗号化転送")
+      _ = try cloudRequest(recipient, scope: scope, ack: foreignToken)
+      let next = try cloudRequest(recipient, scope: scope)
+      try check((try JSONSerialization.jsonObject(with: next.1) as? [String: Any])?["token"] == nil
+        && BatteryLogStorage.list(for: peers[1]).count == 1, "共有 ACK が原本を消さず再配信を抑止")
+    }
+    BatteryLogStorage.retainsAfterDelivery = false
+    print("PASS: 単体とパックからの暗号化共有と ACK")
     let leases = CloudLogSharing()
     let clock = Date()
     leases.update(peers[0].physicalDeviceID, scope: scope, now: clock)
