@@ -51,6 +51,30 @@
             "state": "translated",
             "value": "此 App 使用區域網路將分析日誌傳輸到您的 iPhone 或 iPad。"
           }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este app usa a rede local para transferir registros de análise para seu iPhone ou iPad."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ứng dụng này dùng mạng cục bộ để truyền nhật ký phân tích đến iPhone hoặc iPad của bạn."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แอปนี้ใช้เครือข่ายภายในเพื่อถ่ายโอนบันทึกการวิเคราะห์ไปยัง iPhone หรือ iPad ของคุณ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu uygulama, analiz günlüklerini iPhone veya iPad’inize aktarmak için yerel ağı kullanır."
+          }
         }
       }
     }
