@@ -351,6 +351,43 @@ enum BatteryLogStorage {
     for device: PairedDevice,
     version: String = "1"
   ) throws -> Int {
+    try requeueArchiveOnce(for: device, version: version) { _ in true }
+  }
+
+  /// 片方のセルだけを保存した過去の記録を修復するため、対象端末の保管庫を一度だけ再送する。
+  @discardableResult
+  static func requeueArchiveForDualCellRepairIfNeeded(
+    for device: PairedDevice,
+    version: String = "2"
+  ) throws -> Int {
+    try requeueArchiveOnce(for: device, version: version) { logs in
+      if device.model == "iPhone19,4" { return true }
+      let recent = logs.sorted {
+        if $0.storedAt == $1.storedAt { return $0.name > $1.name }
+        return $0.storedAt > $1.storedAt
+      }.prefix(3)
+      return try recent.contains { try hasSecondBatteryPack(in: $0.url) }
+    }
+  }
+
+  private static func hasSecondBatteryPack(in file: URL) throws -> Bool {
+    let data = try Data(contentsOf: file, options: .mappedIfSafe)
+    for key in [#""BatteryPackID":1"#, #""BatteryPackID": 1"#] {
+      let pattern = Data(key.utf8)
+      var start = data.startIndex
+      while let match = data.range(of: pattern, in: start..<data.endIndex) {
+        start = match.upperBound
+        // 10 など、先頭の数字だけが一致する値は除外する。
+        if start == data.endIndex || ",}] \t\r\n".utf8.contains(data[start]) { return true }
+      }
+    }
+    return false
+  }
+
+  private static func requeueArchiveOnce(
+    for device: PairedDevice, version: String,
+    shouldRequeue: ([StoredBatteryLog]) throws -> Bool
+  ) throws -> Int {
     storageLock.lock()
     defer { storageLock.unlock() }
     let marker = repairMarkerURL(for: device, version: version)
@@ -359,6 +396,27 @@ enum BatteryLogStorage {
     let archivedDir = archiveRoot.appendingPathComponent(device.physicalDeviceID.uuidString)
     let archivedLogs = scan(
       archivedDir, deviceID: device.physicalDeviceID, deviceName: device.name, pending: false)
+    // 対象外でも 0 件の完了マーカーを残し、次回からは保管庫の走査を省く。
+    let queued =
+      try shouldRequeue(archivedLogs)
+      ? enqueueRepairLogs(archivedLogs, from: archivedDir, for: device) : 0
+    let payload = try JSONSerialization.data(withJSONObject: [
+      "version": version,
+      "requeued": queued,
+      "completedAt": ISO8601DateFormatter().string(from: Date()),
+    ])
+    // 権限の設定まで成功したファイルだけを同じディレクトリ内で完了マーカーに切り替える。
+    let temporary = marker.appendingPathExtension(UUID().uuidString)
+    try payload.write(to: temporary, options: .withoutOverwriting)
+    defer { try? FileManager.default.removeItem(at: temporary) }
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+    try FileManager.default.moveItem(at: temporary, to: marker)
+    return queued
+  }
+
+  private static func enqueueRepairLogs(
+    _ archivedLogs: [StoredBatteryLog], from archivedDir: URL, for device: PairedDevice
+  ) throws -> Int {
     let archivePath = archivedDir.standardizedFileURL.path
     let queueRoot = try Collector.directory(for: device)
     var queued = 0
@@ -386,13 +444,6 @@ enum BatteryLogStorage {
       queued += 1
     }
 
-    let payload = try JSONSerialization.data(withJSONObject: [
-      "version": version,
-      "requeued": queued,
-      "completedAt": ISO8601DateFormatter().string(from: Date()),
-    ])
-    try payload.write(to: marker, options: .atomic)
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
     return queued
   }
 

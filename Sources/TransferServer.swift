@@ -29,6 +29,7 @@ private struct PullRequest: Decodable {
   let cloudSharingVersion: String?
   let logSourceIdentityVersion: String?
   let reimportRepairVersion: String?
+  let dualCellRepairVersion: String?
   let cloudSharingScope: String?
   let cloudSharingOnly: String?
   let offerVersion: String?
@@ -1182,7 +1183,7 @@ final class TransferServer: @unchecked Sendable {
         onPairingCompleted?()
         let control = try JSONSerialization.data(withJSONObject: [
           "type": "daily-resume-ack", "cloudSharingVersion": "1",
-          "reimportRepairVersion": "1",
+          "reimportRepairVersion": "1", "dualCellRepairVersion": "1",
         ])
         let context = Data(
           "v2|response|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
@@ -1207,6 +1208,13 @@ final class TransferServer: @unchecked Sendable {
         SupportDiagnostics.record(
           "\(device.name): queued \(queued) archived log(s) for automatic reimport repair")
       }
+    }
+    if secure && request.dualCellRepairVersion == "1",
+      let queued = try? BatteryLogStorage.requeueArchiveForDualCellRepairIfNeeded(
+        for: device, version: "2"), queued > 0
+    {
+      SupportDiagnostics.record(
+        "\(device.name): queued \(queued) archived log(s) for automatic dual-cell repair")
     }
     if let untilText = request.dailyPauseUntil,
       ((try? Collector.pending(for: device).isEmpty) ?? true),
@@ -1233,7 +1241,7 @@ final class TransferServer: @unchecked Sendable {
         onPairingCompleted?()
         let control = try JSONSerialization.data(withJSONObject: [
           "type": "daily-pause-ack", "until": untilText, "cloudSharingVersion": "1",
-          "reimportRepairVersion": "1",
+          "reimportRepairVersion": "1", "dualCellRepairVersion": "1",
         ])
         let context = Data(
           "v2|response|\(request.hostID.uuidString)|\(request.physicalDeviceID.uuidString)|\(request.nonce.uuidString)"
@@ -1444,6 +1452,7 @@ final class TransferServer: @unchecked Sendable {
     }
     json["cloudSharingVersion"] = "1"
     json["reimportRepairVersion"] = "1"
+    json["dualCellRepairVersion"] = "1"
     return (try? JSONSerialization.data(withJSONObject: json)) ?? content
   }
 

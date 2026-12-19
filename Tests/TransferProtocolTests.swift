@@ -1137,6 +1137,7 @@ struct TransferProtocolTests {
     try check(
       acceptedPause.0.isEmpty && pauseAck?["type"] == "daily-pause-ack"
         && pauseAck?["until"] == pauseUntil
+        && pauseAck?["reimportRepairVersion"] == "1" && pauseAck?["dualCellRepairVersion"] == "1"
         && Collector.loadState().devices.first?.automaticPauseUntil != nil,
       "Authenticated pause was not acknowledged and persisted")
     let pauseReplay = try request(
@@ -1173,6 +1174,7 @@ struct TransferProtocolTests {
     let resumeAck = try JSONSerialization.jsonObject(with: resumeReply.1) as? [String: String]
     try check(
       resumeAck?["type"] == "daily-resume-ack"
+        && resumeAck?["reimportRepairVersion"] == "1" && resumeAck?["dualCellRepairVersion"] == "1"
         && Collector.loadState().devices.first?.automaticPauseUntil == nil,
       "Authenticated resume did not clear the saved pause")
     print("Checking v2 encrypted diagnostics and nonce-bound response")
@@ -2089,6 +2091,7 @@ struct TransferProtocolTests {
     let secondRepairCount = try BatteryLogStorage.requeueArchiveForRepairIfNeeded(
       for: repairDevice, version: "1")
     try check(secondRepairCount == 0, "2回目以降は完了マーカーにより再投入されないこと")
+    try checkDualCellRepair()
 
     // H12回帰テスト: archiveAcknowledged が Watch/<file>・Host/<source>/<file>・フラット<file> をすべて受理すること
     let repairQueueRoot = try Collector.directory(for: repairDevice)
@@ -2145,6 +2148,111 @@ struct TransferProtocolTests {
       "PASS: authenticated transfer, replay rejection, host/Watch separation, acknowledgements, diagnostics, and repeat pull"
     )
   }
+}
+
+private func checkDualCellRepair() throws {
+  let single = #"{"BatteryPackID":0}"#
+  let dual = #"{"BatteryPackID":1}"#
+  let cases: [(model: String, newestFirst: [String], expected: Int)] = [
+    ("iPhone19,4", [single], 1),
+    ("iPhone17,1", [single], 0),
+    ("iPhone20,1", [single, single, dual, single], 4),
+    ("iPad99,1", [#"{"BatteryPackID": 1}"#], 1),
+    ("iPhone20,2", [single, single, #"{"BatteryPackID":10}"#, dual], 0),
+  ]
+  let devices = cases.map {
+    PairedDevice(
+      udid: "repair-\($0.model)", name: $0.model, model: $0.model, physicalDeviceID: UUID(),
+      secret: Data(repeating: 0x43, count: 32), confirmedAt: Date())
+  }
+  let hostID = UUID()
+  let server = TransferServer(state: CompanionState(hostID: hostID, devices: devices))
+  try server.start()
+  _ = try discover(hostID.uuidString)
+  let endpoint = NWEndpoint.hostPort(
+    host: "127.0.0.1", port: NWEndpoint.Port(rawValue: server.testListeningPort!)!)
+  let manager = FileManager.default
+  for (device, fixture) in zip(devices, cases) {
+    let id = device.physicalDeviceID.uuidString
+    let archive = BatteryLogStorage.archiveRoot.appendingPathComponent(id + "/Host")
+    try manager.createDirectory(at: archive, withIntermediateDirectories: true)
+    let now = Date()
+    for (index, log) in fixture.newestFirst.enumerated() {
+      let file = archive.appendingPathComponent(
+        "Analytics-2026-12-0\(index + 1)-090000.ips.ca.synced")
+      try Data(log.utf8).write(to: file)
+      try manager.setAttributes(
+        [.modificationDate: now.addingTimeInterval(-Double(index))], ofItemAtPath: file.path)
+    }
+    let marker = Collector.root.appendingPathComponent("archive-repair-v2-\(id).json")
+    func pull(sealed: Bool = true) throws -> [String: Any] {
+      let nonce = UUID()
+      let response = try opened(
+        request(
+          endpoint, hostID: hostID, device: device, nonce: nonce, offerEnabled: true,
+          sealed: sealed, extra: ["dualCellRepairVersion": "1"]),
+        secret: device.secret, context: (hostID, device.physicalDeviceID, nonce))
+      let control = try JSONSerialization.jsonObject(with: response.1) as? [String: Any]
+      try check(
+        response.0.isEmpty && control?["dualCellRepairVersion"] as? String == "1"
+          && control?["reimportRepairVersion"] as? String == "1",
+        "修復の両バージョンを応答に含めること")
+      return control ?? [:]
+    }
+
+    if device.model == "iPhone19,4" {
+      try check(try BatteryLogStorage.requeueArchiveForRepairIfNeeded(for: device) == 1, "v1 の初回投入")
+      for file in try Collector.pending(for: device) {
+        try BatteryLogStorage.archiveAcknowledged(file, device: device)
+      }
+      _ = try pull(sealed: false)
+      try check(
+        try Collector.pending(for: device).isEmpty && !manager.fileExists(atPath: marker.path),
+        "要求全体が認証されていない場合は v2 を実行しないこと")
+    } else if device.model == "iPhone20,1" {
+      // 同名ファイルでキューの作成を妨げ、失敗後の通常応答と次回の再試行を確認する。
+      let blocked = try Collector.directory(for: device).appendingPathComponent("Host")
+      try Data().write(to: blocked)
+      let reply = try pull()
+      try check(
+        reply["pendingFiles"] as? Int == 0 && !manager.fileExists(atPath: marker.path),
+        "再投入に失敗したときは完了扱いにせず、通常の応答を返すこと")
+      try manager.removeItem(at: blocked)
+    }
+
+    let offer = try pull()
+    let queued = try Collector.pending(for: device)
+    let result = try JSONSerialization.jsonObject(with: Data(contentsOf: marker)) as? [String: Any]
+    let attributes = try manager.attributesOfItem(atPath: marker.path)
+    try check(
+      result?["version"] as? String == "2" && result?["requeued"] as? Int == fixture.expected
+        && attributes[.posixPermissions] as? Int == 0o600 && queued.count == fixture.expected,
+      "\(device.model) の v2 完了マーカーと再投入件数が一致すること")
+    if fixture.expected > 0 {
+      try check(
+        offer["type"] as? String == "file-offer" && offer["force"] as? String == "true"
+          && offer["repairMode"] as? String == "true",
+        "自動修復の強制再送として通知すること")
+      for file in queued {
+        try check(
+          manager.fileExists(atPath: file.path + ".force-resend")
+            && manager.fileExists(atPath: file.path + ".auto-repair"),
+          "再投入した全件に両方のマーカーが付くこと")
+        try BatteryLogStorage.archiveAcknowledged(file, device: device)
+      }
+    } else {
+      try check(offer["type"] as? String != "file-offer", "対象外の端末へ再送しないこと")
+      // 完了後に判定材料が変わっても、再走査して再投入しないこと。
+      let newLog = archive.appendingPathComponent("Analytics-2026-12-10-090000.ips.ca.synced")
+      try Data(dual.utf8).write(to: newLog)
+    }
+    let repeatPull = try pull()
+    try check(
+      try repeatPull["type"] as? String != "file-offer" && Collector.pending(for: device).isEmpty
+        && BatteryLogStorage.requeueArchiveForDualCellRepairIfNeeded(for: device) == 0,
+      "\(device.model) の v2 完了後の再投入は 0 件であること")
+  }
+  print("PASS: マルチセル修復の対象判定、強制再送、完了後の再接続")
 }
 
 private func checkPairedDevice(_ udid: String, key: Data) throws -> PairedDevice {
