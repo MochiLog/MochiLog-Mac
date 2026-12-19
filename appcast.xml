@@ -4,35 +4,31 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>MochiLog Mac</title>
         <item>
-            <title>1.0.9</title>
-            <pubDate>Sat, 12 Dec 2026 13:49:40 +0000</pubDate>
-            <sparkle:version>47</sparkle:version>
-            <sparkle:shortVersionString>1.0.9</sparkle:shortVersionString>
+            <title>1.0.10</title>
+            <pubDate>Sat, 19 Dec 2026 08:29:28 +0000</pubDate>
+            <sparkle:version>48</sparkle:version>
+            <sparkle:shortVersionString>1.0.10</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.9
+            <description sparkle:format="markdown"><![CDATA[# MochiLog Mac 1.0.10
 
 ## 日本語
 
-- Macをスリープから復帰させたあと、Tailscale経由で再接続しやすくなりました。
-- 読み込めないログやサイズが大きすぎるログがあっても、ほかのログの転送を続けられるようにしました。
-- 複数の端末を連携しているとき、端末ごとに現在のバッテリー情報を更新できるようにしました。
-- ログの転送と保管庫の整理を同時に行うときの安定性を改善しました。
+- iPhone Duo などの2セルバッテリー端末に対応し、保管庫に残っている解析ログを一度だけ自動で再送して、過去の記録を両セル合算値で修復できるようにしました。
+- 通常の1セル端末では不要な再送や繰り返し走査を行わないようにしました。
 
 macOS 27以降に対応しています。
 
 ## English
 
-- Improved reconnection over Tailscale after your Mac wakes from sleep.
-- An unreadable or oversized log no longer blocks the transfer of other logs.
-- Live battery readings now refresh independently for each paired device.
-- Improved reliability when organizing archived logs during a transfer.
+- Added dual-cell battery repair support for devices such as iPhone Duo: archived analytics logs are automatically resent once so past records can be repaired with combined two-cell totals.
+- Standard single-cell devices skip unnecessary resends and repeated archive scans.
 
 Requires macOS 27 or later.
 ]]></description>
-            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.9/MochiLog-Mac.dmg" length="69797942" type="application/octet-stream" sparkle:edSignature="ETa2mhFydeXnZED3bi5aLFQq5WQhNKOT0Nqu1chU95lYODGLzTvBzX8Z31wZUpUkXsfeeNmvd9Zl4GrlaTwUBA=="></enclosure>
+            <enclosure url="https://github.com/MochiLog/MochiLog-Mac/releases/download/v1.0.10/MochiLog-Mac.dmg" length="69386340" type="application/octet-stream" sparkle:edSignature="pOQ/lGjn0hO+4Zd86cKao+X+GaVAntYIA0c1znLTwMSanFfHCLf4/6cvO6HCBhxalb6TUwi/ORJqLwWFO/hRBw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: e6w1T+opRFe0YfqRPcZ9uMcrVEzo5+n4nTk5jf8Clhau5k3/oHPifNaXLvg/3zoiJXGqWVIrk5OFDehbF+DNDw==
-length: 2033
+edSignature: Zer73xbDaPvp2dcXmLkKbkwXaudUNF5bQlaQnCV/M9KE7AbWle1pQ1AAczEsN+hEu5wPCubmDG5NxbeNEHYJAQ==
+length: 1854
 -->
